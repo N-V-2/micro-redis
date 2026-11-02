@@ -160,7 +160,8 @@ async fn abrupt_disconnects_do_not_hurt_the_server() {
 async fn handle_connection_works_over_an_in_memory_pipe() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut client, server) = tokio::io::duplex(1024);
-    tokio::spawn(micro_redis::handle_connection(server));
+    let store = std::sync::Arc::new(micro_redis::db::Store::new());
+    tokio::spawn(micro_redis::handle_connection(server, store));
     client.write_all(b"*1\r\n$4\r\nPING\r\n").await.unwrap();
     let mut reply = [0u8; 7];
     client.read_exact(&mut reply).await.unwrap();

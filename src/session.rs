@@ -4,10 +4,15 @@
 //! database the client selected and whether SELECT is still allowed. It does
 //! no I/O: it takes a parsed command and returns the reply [`Frame`].
 //!
-//! Day 1 supports PING and SELECT. The data commands (GET, SET, EXISTS,
-//! LPUSH, RPUSH, BLPOP, BRPOP) arrive on Days 2 and 3. Each of them must
-//! call [`Session::close_select_window`] when it runs.
+//! Supported: PING, SELECT, GET, SET, EXISTS, LPUSH, RPUSH. BLPOP and BRPOP
+//! arrive on Day 3. Every data command calls
+//! [`Session::close_select_window`] as soon as it is recognized, even if it
+//! then fails on its arguments.
+//!
+//! Each data command locks its database exactly once (see [`crate::db`]):
+//! that critical section is the command's linearization point.
 
+use crate::db::{End, Store, WrongType};
 use crate::resp::{parse_int, Frame};
 
 /// Number of independent databases (namespaces), numbered `0..NUM_DBS`.
@@ -48,7 +53,7 @@ impl Session {
     }
 
     /// Run one command and produce its reply. `args` must be non-empty.
-    pub fn handle(&mut self, args: &[Vec<u8>]) -> Frame {
+    pub fn handle(&mut self, store: &Store, args: &[Vec<u8>]) -> Frame {
         let Some(name) = args.first() else {
             return Frame::error("ERR empty command");
         };
@@ -56,7 +61,63 @@ impl Session {
         match name.as_str() {
             "PING" => ping(args),
             "SELECT" => self.select(args),
+            "GET" => self.get(store, args),
+            "SET" => self.set(store, args),
+            "EXISTS" => self.exists(store, args),
+            "LPUSH" => self.push(store, args, End::Left),
+            "RPUSH" => self.push(store, args, End::Right),
             _ => unknown_command(args),
+        }
+    }
+
+    /// `GET key`: the string, nil if missing, WRONGTYPE for a list.
+    fn get(&mut self, store: &Store, args: &[Vec<u8>]) -> Frame {
+        self.close_select_window();
+        if args.len() != 2 {
+            return wrong_arity("get");
+        }
+        match store.lock(self.db).get(&args[1]) {
+            Ok(Some(value)) => Frame::Bulk(value),
+            Ok(None) => Frame::NullBulk,
+            Err(WrongType) => wrong_type(),
+        }
+    }
+
+    /// `SET key value`, no options. Overwrites a key of any type.
+    fn set(&mut self, store: &Store, args: &[Vec<u8>]) -> Frame {
+        self.close_select_window();
+        match args.len() {
+            0..=2 => return wrong_arity("set"),
+            3 => {}
+            // Real SET would read the extra words as options (EX, NX, ...).
+            _ => return Frame::error("ERR syntax error"),
+        }
+        store.lock(self.db).set(args[1].clone(), args[2].clone());
+        Frame::ok()
+    }
+
+    /// `EXISTS key [key ...]`: how many exist, duplicates counted. All keys
+    /// are read under one lock, so the answer is one atomic snapshot.
+    fn exists(&mut self, store: &Store, args: &[Vec<u8>]) -> Frame {
+        self.close_select_window();
+        if args.len() < 2 {
+            return wrong_arity("exists");
+        }
+        Frame::Integer(store.lock(self.db).exists(&args[1..]))
+    }
+
+    /// `LPUSH` / `RPUSH key value [value ...]`: the list's new length.
+    fn push(&mut self, store: &Store, args: &[Vec<u8>], end: End) -> Frame {
+        self.close_select_window();
+        if args.len() < 3 {
+            return wrong_arity(match end {
+                End::Left => "lpush",
+                End::Right => "rpush",
+            });
+        }
+        match store.lock(self.db).push(&args[1], &args[2..], end) {
+            Ok(len) => Frame::Integer(len),
+            Err(WrongType) => wrong_type(),
         }
     }
 
@@ -95,6 +156,10 @@ pub fn wrong_arity(command: &str) -> Frame {
     Frame::error(format!("ERR wrong number of arguments for '{command}' command"))
 }
 
+pub fn wrong_type() -> Frame {
+    Frame::error("WRONGTYPE Operation against a key holding the wrong kind of value")
+}
+
 /// Same wording as Redis, so client libraries recognise it.
 fn unknown_command(args: &[Vec<u8>]) -> Frame {
     let mut msg = format!("ERR unknown command '{}', with args beginning with: ", shorten(&args[0]));
@@ -118,9 +183,14 @@ mod tests {
     use super::*;
     use crate::resp::Command;
 
+    /// Run against a throwaway store (fine for PING/SELECT).
     fn run(session: &mut Session, words: &[&str]) -> Frame {
+        run_in(session, &Store::new(), words)
+    }
+
+    fn run_in(session: &mut Session, store: &Store, words: &[&str]) -> Frame {
         let args: Command = words.iter().map(|w| w.as_bytes().to_vec()).collect();
-        session.handle(&args)
+        session.handle(store, &args)
     }
 
     fn is_err(frame: &Frame, prefix: &str) -> bool {
@@ -175,9 +245,43 @@ mod tests {
     #[test]
     fn database_command_closes_window() {
         let mut s = Session::new();
-        s.close_select_window(); // what GET/SET/... will do on Day 2
+        s.close_select_window(); // what GET/SET/... do
         assert!(is_err(&run(&mut s, &["SELECT", "1"]), "ERR SELECT is only allowed"));
         assert_eq!(s.db(), 0);
+    }
+
+    #[test]
+    fn every_data_command_closes_window_even_on_bad_arity() {
+        for name in ["GET", "SET", "EXISTS", "LPUSH", "RPUSH", "get"] {
+            let mut s = Session::new();
+            assert!(is_err(&run(&mut s, &[name]), "ERR wrong number"), "{name}");
+            assert!(!s.select_allowed(), "{name} left the SELECT window open");
+        }
+    }
+
+    #[test]
+    fn data_commands_use_the_selected_db() {
+        let store = Store::new();
+        let mut a = Session::new();
+        assert_eq!(run_in(&mut a, &store, &["SELECT", "5"]), Frame::ok());
+        assert_eq!(run_in(&mut a, &store, &["SET", "k", "v"]), Frame::ok());
+        assert_eq!(run_in(&mut a, &store, &["GET", "k"]), Frame::bulk("v"));
+        let mut b = Session::new();
+        assert_eq!(run_in(&mut b, &store, &["GET", "k"]), Frame::NullBulk);
+        assert_eq!(store.lock(5).get(b"k"), Ok(Some(b"v".to_vec())));
+    }
+
+    #[test]
+    fn data_command_replies() {
+        let store = Store::new();
+        let mut s = Session::new();
+        assert_eq!(run_in(&mut s, &store, &["RPUSH", "L", "a", "b", "c"]), Frame::Integer(3));
+        assert_eq!(run_in(&mut s, &store, &["lpush", "L", "x", "y"]), Frame::Integer(5));
+        assert_eq!(run_in(&mut s, &store, &["GET", "L"]), wrong_type());
+        assert_eq!(run_in(&mut s, &store, &["EXISTS", "L", "L", "nope"]), Frame::Integer(2));
+        assert_eq!(run_in(&mut s, &store, &["SET", "k", "v", "EX"]), Frame::error("ERR syntax error"));
+        assert!(is_err(&run_in(&mut s, &store, &["SET", "k"]), "ERR wrong number of arguments for 'set'"));
+        assert!(is_err(&run_in(&mut s, &store, &["LPUSH", "k"]), "ERR wrong number of arguments for 'lpush'"));
     }
 
     #[test]

@@ -2,34 +2,40 @@
 //!
 //! * [`resp`]: RESP2 wire format (pure std, no I/O).
 //! * [`session`]: per-connection state and command dispatch (pure std).
+//! * [`db`]: the 16 databases, one mutex each (pure std).
 //! * [`cli`]: command-line flags.
 //! * [`serve`] / [`handle_connection`]: the tokio networking glue.
 
 pub mod cli;
+pub mod db;
 pub mod resp;
 pub mod session;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use crate::db::Store;
 use crate::resp::{parse_command, Frame};
 use crate::session::Session;
 
 /// Accept connections forever, one tokio task per client.
 ///
 /// The runtime is multi-threaded, so clients are served in parallel on a
-/// pool of worker threads.
+/// pool of worker threads. All clients share one [`Store`].
 pub async fn serve(listener: TcpListener) {
+    let store = Arc::new(Store::new());
     loop {
         match listener.accept().await {
             Ok((socket, _peer)) => {
                 // Replies are small and latency matters more than batching.
                 let _ = socket.set_nodelay(true);
+                let store = Arc::clone(&store);
                 tokio::spawn(async move {
                     // An I/O error only ends this client's connection.
-                    let _ = handle_connection(socket).await;
+                    let _ = handle_connection(socket, store).await;
                 });
             }
             Err(e) => {
@@ -46,7 +52,11 @@ pub async fn serve(listener: TcpListener) {
 ///
 /// Generic over the stream so tests can drive it with an in-memory pipe
 /// (`tokio::io::duplex`) as well as a real `TcpStream`.
-pub async fn handle_connection<S>(mut stream: S) -> std::io::Result<()>
+///
+/// `session.handle` runs synchronously and takes at most one database lock,
+/// which it releases before returning, so no lock is ever held across the
+/// `.await`s below.
+pub async fn handle_connection<S>(mut stream: S, store: Arc<Store>) -> std::io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -64,7 +74,7 @@ where
                 Ok(Some((args, n))) => {
                     used += n;
                     if !args.is_empty() {
-                        session.handle(&args).encode(&mut out);
+                        session.handle(&store, &args).encode(&mut out);
                     }
                 }
                 Ok(None) => break,

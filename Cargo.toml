@@ -5,3 +5,13 @@ edition = "2024"
 
 [dependencies]
 tokio = { version = "1.54.1", features = ["full"] }
+
+# A panic while holding a database lock could leave half-applied state.
+# The spec says a crashed service stops and gives up, so abort the whole
+# process instead of letting one task die and others carry on.
+# (`cargo test` ignores this and always unwinds.)
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
