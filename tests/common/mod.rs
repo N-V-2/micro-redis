@@ -3,8 +3,10 @@
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use micro_redis::db::Store;
 use micro_redis::resp::{parse_frame, Frame};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -12,12 +14,79 @@ use tokio::net::{TcpListener, TcpStream};
 /// How long a test waits for a reply before failing (instead of hanging).
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Tests in one binary run in parallel and some open hundreds of sockets
+/// (two file descriptors per connection: client and server). macOS starts
+/// processes with a soft limit of only 256, so raise this test process's
+/// soft limit toward its hard limit once. Failure is ignored: the tests
+/// then simply run with the default limit.
+#[cfg(unix)]
+fn raise_fd_limit() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        #[repr(C)]
+        struct Rlimit {
+            cur: u64,
+            max: u64,
+        }
+        unsafe extern "C" {
+            fn getrlimit(resource: i32, rlim: *mut Rlimit) -> i32;
+            fn setrlimit(resource: i32, rlim: *const Rlimit) -> i32;
+        }
+        #[cfg(target_os = "macos")]
+        const RLIMIT_NOFILE: i32 = 8;
+        #[cfg(not(target_os = "macos"))]
+        const RLIMIT_NOFILE: i32 = 7;
+        // macOS rejects values above OPEN_MAX even when the hard limit is "unlimited".
+        const WANTED: u64 = 10_240;
+
+        let mut limit = Rlimit { cur: 0, max: 0 };
+        // SAFETY: plain libc calls on a correctly laid out `struct rlimit`
+        // (two 64-bit `rlim_t` fields on macOS and 64-bit Linux).
+        unsafe {
+            if getrlimit(RLIMIT_NOFILE, &mut limit) == 0 && limit.cur < WANTED {
+                limit.cur = WANTED.min(limit.max);
+                setrlimit(RLIMIT_NOFILE, &limit);
+            }
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn raise_fd_limit() {}
+
 /// Start a fresh server on an OS-chosen port and return its address.
 pub async fn start_server() -> SocketAddr {
+    raise_fd_limit();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local_addr");
     tokio::spawn(micro_redis::serve(listener));
     addr
+}
+
+/// Like [`start_server`], but also return the server's store so the test can
+/// see how many clients are blocked.
+pub async fn start_server_with_store() -> (SocketAddr, Arc<Store>) {
+    raise_fd_limit();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let store = Arc::new(Store::new());
+    tokio::spawn(micro_redis::serve_with_store(listener, Arc::clone(&store)));
+    (addr, store)
+}
+
+/// Wait until exactly `n` clients are blocked in database `db`, failing the
+/// test after REPLY_TIMEOUT. This is how tests know for certain that a
+/// BLPOP has registered, instead of guessing with sleeps.
+pub async fn wait_blocked(store: &Store, db: usize, n: usize) {
+    let start = Instant::now();
+    loop {
+        let blocked = store.lock(db).blocked_count();
+        if blocked == n {
+            return;
+        }
+        assert!(start.elapsed() < REPLY_TIMEOUT, "expected {n} blocked clients in db {db}, still {blocked}");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 pub struct Client {
@@ -36,6 +105,12 @@ impl Client {
     pub async fn cmd<A: AsRef<[u8]>>(&mut self, args: &[A]) -> Frame {
         self.send_raw(&Frame::command(args).to_bytes()).await;
         self.read_frame().await
+    }
+
+    /// Send a command without waiting for the reply (for blocking commands;
+    /// collect the reply later with [`Client::read_frame`]).
+    pub async fn send<A: AsRef<[u8]>>(&mut self, args: &[A]) {
+        self.send_raw(&Frame::command(args).to_bytes()).await;
     }
 
     pub async fn send_raw(&mut self, bytes: &[u8]) {
