@@ -1,10 +1,10 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Run the whole test suite many times in a row to shake out rare races.
 # Any failure is a real bug: the failing test prints its seed, and
 # `TEST_SEED=<seed> cargo test --test <file> <test name>` replays it.
 #
 # Usage: scripts/stress.sh [runs]     (default 20)
-set -eu
+set -euo pipefail
 cd "$(dirname "$0")/.."
 
 runs="${1:-20}"

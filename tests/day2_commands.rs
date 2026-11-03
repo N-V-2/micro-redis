@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::HashSet;
 
-use common::{assert_err, pong, start_server, Client};
+use common::{Client, assert_err, pong, start_server};
 use micro_redis::resp::Frame;
 
 const WRONGTYPE: &str = "WRONGTYPE Operation against a key holding the wrong kind of value";
@@ -41,12 +41,31 @@ async fn empty_value_is_not_nil() {
 async fn set_and_get_argument_errors() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
-    assert_err(&c.cmd(&["SET", "k"]).await, "ERR wrong number of arguments for 'set' command");
-    assert_err(&c.cmd(&["SET"]).await, "ERR wrong number of arguments for 'set' command");
-    assert_eq!(c.cmd(&["SET", "k", "v", "extra"]).await, Frame::error("ERR syntax error"));
-    assert_eq!(c.cmd(&["GET", "k"]).await, Frame::NullBulk, "a failed SET must not write");
-    assert_err(&c.cmd(&["GET"]).await, "ERR wrong number of arguments for 'get' command");
-    assert_err(&c.cmd(&["GET", "a", "b"]).await, "ERR wrong number of arguments for 'get' command");
+    assert_err(
+        &c.cmd(&["SET", "k"]).await,
+        "ERR wrong number of arguments for 'set' command",
+    );
+    assert_err(
+        &c.cmd(&["SET"]).await,
+        "ERR wrong number of arguments for 'set' command",
+    );
+    assert_eq!(
+        c.cmd(&["SET", "k", "v", "extra"]).await,
+        Frame::error("ERR syntax error")
+    );
+    assert_eq!(
+        c.cmd(&["GET", "k"]).await,
+        Frame::NullBulk,
+        "a failed SET must not write"
+    );
+    assert_err(
+        &c.cmd(&["GET"]).await,
+        "ERR wrong number of arguments for 'get' command",
+    );
+    assert_err(
+        &c.cmd(&["GET", "a", "b"]).await,
+        "ERR wrong number of arguments for 'get' command",
+    );
 }
 
 #[tokio::test]
@@ -57,7 +76,10 @@ async fn exists_counts_duplicates() {
     c.cmd(&["SET", "k", "v"]).await;
     assert_eq!(c.cmd(&["EXISTS", "k"]).await, int(1));
     assert_eq!(c.cmd(&["EXISTS", "k", "k", "missing"]).await, int(2));
-    assert_err(&c.cmd(&["EXISTS"]).await, "ERR wrong number of arguments for 'exists' command");
+    assert_err(
+        &c.cmd(&["EXISTS"]).await,
+        "ERR wrong number of arguments for 'exists' command",
+    );
 }
 
 #[tokio::test]
@@ -67,9 +89,19 @@ async fn push_returns_new_length() {
     assert_eq!(c.cmd(&["RPUSH", "L", "a", "b", "c"]).await, int(3));
     assert_eq!(c.cmd(&["LPUSH", "L", "x", "y"]).await, int(5));
     assert_eq!(c.cmd(&["lpush", "new", "1"]).await, int(1));
-    assert_err(&c.cmd(&["RPUSH", "L"]).await, "ERR wrong number of arguments for 'rpush' command");
-    assert_err(&c.cmd(&["LPUSH"]).await, "ERR wrong number of arguments for 'lpush' command");
-    assert_eq!(c.cmd(&["RPUSH", "L", "d"]).await, int(6), "failed pushes added nothing");
+    assert_err(
+        &c.cmd(&["RPUSH", "L"]).await,
+        "ERR wrong number of arguments for 'rpush' command",
+    );
+    assert_err(
+        &c.cmd(&["LPUSH"]).await,
+        "ERR wrong number of arguments for 'lpush' command",
+    );
+    assert_eq!(
+        c.cmd(&["RPUSH", "L", "d"]).await,
+        int(6),
+        "failed pushes added nothing"
+    );
 }
 
 #[tokio::test]
@@ -82,7 +114,11 @@ async fn wrongtype_errors() {
     c.cmd(&["SET", "k", "v"]).await;
     assert_eq!(c.cmd(&["RPUSH", "k", "z"]).await, Frame::error(WRONGTYPE));
     assert_eq!(c.cmd(&["LPUSH", "k", "z"]).await, Frame::error(WRONGTYPE));
-    assert_eq!(c.cmd(&["GET", "k"]).await, Frame::bulk("v"), "nothing was pushed");
+    assert_eq!(
+        c.cmd(&["GET", "k"]).await,
+        Frame::bulk("v"),
+        "nothing was pushed"
+    );
 }
 
 #[tokio::test]
@@ -133,13 +169,28 @@ async fn databases_are_isolated() {
     let mut c = client_on_db(addr, 0).await;
     assert_eq!(c.cmd(&["GET", "k"]).await, Frame::NullBulk);
 
-    assert_eq!(client_on_db(addr, 1).await.cmd(&["GET", "k"]).await, Frame::bulk("a"));
-    assert_eq!(client_on_db(addr, 2).await.cmd(&["GET", "k"]).await, Frame::bulk("b"));
+    assert_eq!(
+        client_on_db(addr, 1).await.cmd(&["GET", "k"]).await,
+        Frame::bulk("a")
+    );
+    assert_eq!(
+        client_on_db(addr, 2).await.cmd(&["GET", "k"]).await,
+        Frame::bulk("b")
+    );
 
     let mut last = client_on_db(addr, 15).await;
     assert_eq!(last.cmd(&["RPUSH", "only15", "x"]).await, int(1));
-    assert_eq!(client_on_db(addr, 0).await.cmd(&["EXISTS", "only15"]).await, int(0));
-    assert_eq!(client_on_db(addr, 15).await.cmd(&["EXISTS", "only15"]).await, int(1));
+    assert_eq!(
+        client_on_db(addr, 0).await.cmd(&["EXISTS", "only15"]).await,
+        int(0)
+    );
+    assert_eq!(
+        client_on_db(addr, 15)
+            .await
+            .cmd(&["EXISTS", "only15"])
+            .await,
+        int(1)
+    );
 }
 
 #[tokio::test]
@@ -147,7 +198,10 @@ async fn data_command_closes_select_window() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
     assert_eq!(c.cmd(&["GET", "x"]).await, Frame::NullBulk);
-    assert_err(&c.cmd(&["SELECT", "1"]).await, "ERR SELECT is only allowed at the start");
+    assert_err(
+        &c.cmd(&["SELECT", "1"]).await,
+        "ERR SELECT is only allowed at the start",
+    );
 }
 
 #[tokio::test]
@@ -155,7 +209,10 @@ async fn failed_data_command_still_closes_select_window() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
     assert_err(&c.cmd(&["GET"]).await, "ERR wrong number of arguments");
-    assert_err(&c.cmd(&["SELECT", "1"]).await, "ERR SELECT is only allowed at the start");
+    assert_err(
+        &c.cmd(&["SELECT", "1"]).await,
+        "ERR SELECT is only allowed at the start",
+    );
 }
 
 #[tokio::test]
@@ -213,10 +270,16 @@ async fn concurrent_pushes_are_atomic_and_totally_ordered() {
 
     all.sort_unstable();
     let expected: Vec<i64> = (1..=CLIENTS * PUSHES).collect();
-    assert_eq!(all, expected, "every length 1..=2000 must be returned exactly once");
+    assert_eq!(
+        all, expected,
+        "every length 1..=2000 must be returned exactly once"
+    );
 
     let mut checker = Client::connect(addr).await;
-    assert_eq!(checker.cmd(&["RPUSH", "q", "done"]).await, int(CLIENTS * PUSHES + 1));
+    assert_eq!(
+        checker.cmd(&["RPUSH", "q", "done"]).await,
+        int(CLIENTS * PUSHES + 1)
+    );
 }
 
 /// Writers SET one key while readers GET it. Every read must be nil (only
@@ -228,15 +291,19 @@ async fn concurrent_set_get_never_sees_unknown_values() {
     const OPS: usize = 200;
     let addr = start_server().await;
 
-    let written: HashSet<Vec<u8>> =
-        (0..WRITERS).flat_map(|w| (0..OPS).map(move |i| format!("w{w}-{i}").into_bytes())).collect();
+    let written: HashSet<Vec<u8>> = (0..WRITERS)
+        .flat_map(|w| (0..OPS).map(move |i| format!("w{w}-{i}").into_bytes()))
+        .collect();
 
     let mut tasks = Vec::new();
     for w in 0..WRITERS {
         tasks.push(tokio::spawn(async move {
             let mut c = Client::connect(addr).await;
             for i in 0..OPS {
-                assert_eq!(c.cmd(&["SET", "k", &format!("w{w}-{i}")]).await, Frame::ok());
+                assert_eq!(
+                    c.cmd(&["SET", "k", &format!("w{w}-{i}")]).await,
+                    Frame::ok()
+                );
             }
             Vec::new()
         }));
@@ -259,7 +326,10 @@ async fn concurrent_set_get_never_sees_unknown_values() {
                 // Nothing deletes `k`, so nil is impossible once a reader saw a value.
                 Frame::NullBulk => assert!(!saw_value, "GET went back to nil"),
                 Frame::Bulk(v) => {
-                    assert!(written.contains(&v), "GET returned a value nobody wrote: {v:?}");
+                    assert!(
+                        written.contains(&v),
+                        "GET returned a value nobody wrote: {v:?}"
+                    );
                     saw_value = true;
                 }
                 other => panic!("unexpected reply {other:?}"),
@@ -279,7 +349,10 @@ async fn different_databases_in_parallel() {
         tasks.push(tokio::spawn(async move {
             let mut c = client_on_db(addr, db).await;
             for i in 0..PUSHES {
-                assert_eq!(c.cmd(&["RPUSH", "q", &format!("{db}-{i}")]).await, int(i + 1));
+                assert_eq!(
+                    c.cmd(&["RPUSH", "q", &format!("{db}-{i}")]).await,
+                    int(i + 1)
+                );
             }
         }));
     }
@@ -289,6 +362,10 @@ async fn different_databases_in_parallel() {
 
     for db in 0..16 {
         let mut c = client_on_db(addr, db).await;
-        assert_eq!(c.cmd(&["RPUSH", "q", "check"]).await, int(PUSHES + 1), "db {db}");
+        assert_eq!(
+            c.cmd(&["RPUSH", "q", "check"]).await,
+            int(PUSHES + 1),
+            "db {db}"
+        );
     }
 }

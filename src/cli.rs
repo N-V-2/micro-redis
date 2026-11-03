@@ -2,8 +2,10 @@
 
 use std::net::IpAddr;
 
+/// Port used when `--port` is not given (the same as Redis).
 pub const DEFAULT_PORT: u16 = 6379;
 
+/// The `--help` text.
 pub const USAGE: &str = "\
 Usage: micro-redis [--port PORT] [--bind ADDR]
 
@@ -13,21 +15,29 @@ Options:
   -h, --help        Show this help";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Where the server listens.
 pub struct Config {
+    /// TCP port (`--port`).
     pub port: u16,
+    /// IP address (`--bind`).
     pub bind: IpAddr,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { port: DEFAULT_PORT, bind: IpAddr::from([127, 0, 0, 1]) }
+        Config {
+            port: DEFAULT_PORT,
+            bind: IpAddr::from([127, 0, 0, 1]),
+        }
     }
 }
 
 /// What `main` should do.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Start the server with this configuration.
     Run(Config),
+    /// Print [`USAGE`] and exit.
     Help,
 }
 
@@ -42,11 +52,16 @@ where
     let mut args = args.into_iter().map(Into::into);
     while let Some(arg) = args.next() {
         let (flag, inline_value) = match arg.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => (flag.to_string(), Some(value.to_string())),
+            Some((flag, value)) if flag.starts_with("--") => {
+                (flag.to_string(), Some(value.to_string()))
+            }
             _ => (arg.clone(), None),
         };
         let mut value = |name: &str| {
-            inline_value.clone().or_else(|| args.next()).ok_or_else(|| format!("{name} needs a value"))
+            inline_value
+                .clone()
+                .or_else(|| args.next())
+                .ok_or_else(|| format!("{name} needs a value"))
         };
         match flag.as_str() {
             "-h" | "--help" => return Ok(Action::Help),
@@ -56,7 +71,9 @@ where
             }
             "-b" | "--bind" => {
                 let raw = value("--bind")?;
-                config.bind = raw.parse().map_err(|_| format!("invalid bind address '{raw}'"))?;
+                config.bind = raw
+                    .parse()
+                    .map_err(|_| format!("invalid bind address '{raw}'"))?;
             }
             other => return Err(format!("unknown argument '{other}'")),
         }
@@ -95,10 +112,14 @@ mod tests {
 
     #[test]
     fn bind_forms() {
-        let Ok(Action::Run(c)) = run(&["--bind", "0.0.0.0", "-p", "1234"]) else { panic!() };
+        let Ok(Action::Run(c)) = run(&["--bind", "0.0.0.0", "-p", "1234"]) else {
+            panic!()
+        };
         assert_eq!(c.bind, IpAddr::from([0, 0, 0, 0]));
         assert_eq!(c.port, 1234);
-        let Ok(Action::Run(c)) = run(&["--bind=::1"]) else { panic!() };
+        let Ok(Action::Run(c)) = run(&["--bind=::1"]) else {
+            panic!()
+        };
         assert_eq!(c.bind.to_string(), "::1");
     }
 

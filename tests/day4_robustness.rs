@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    assert_healthy, start_server_with_store, test_seed, wait_blocked, wait_none_blocked, Client, Rng,
+    Client, Rng, assert_healthy, start_server_with_store, test_seed, wait_blocked,
+    wait_none_blocked,
 };
 use micro_redis::db::Store;
 use micro_redis::resp::Frame;
@@ -64,7 +65,8 @@ async fn random_garbage() {
             garbage[0] = b'*';
         }
         c.send_raw(&garbage).await;
-        c.drain_until_closed_or_idle(Duration::from_millis(200)).await;
+        c.drain_until_closed_or_idle(Duration::from_millis(200))
+            .await;
     })
     .await;
     assert_survived(addr, &store).await;
@@ -90,7 +92,9 @@ async fn mutated_valid_commands() {
         ];
         let mut bytes = Vec::new();
         for _ in 0..rng.range(1, 4) {
-            bytes.extend(Frame::command(rng.pick(corpus)).to_bytes());
+            // Indexed directly: Rust 1.85 can't infer `rng.pick` here.
+            let args = corpus[rng.below(corpus.len() as u64) as usize];
+            bytes.extend(Frame::command(args).to_bytes());
         }
         for _ in 0..rng.range(1, 3) {
             match rng.below(4) {
@@ -100,7 +104,7 @@ async fn mutated_valid_commands() {
                 }
                 1 => {
                     let i = rng.below(bytes.len() as u64) as usize;
-                    bytes[i] = *rng.pick(b"*$\r\n-0123456789:+");
+                    bytes[i] = *rng.pick(b"*$\r\n-0123456789:+".as_slice());
                 }
                 2 => bytes.truncate(rng.below(bytes.len() as u64) as usize + 1),
                 _ => {
@@ -117,7 +121,8 @@ async fn mutated_valid_commands() {
         // A mutation can turn a timeout into 0 (wait forever) or a length into
         // a big number (wait for more bytes): then the server just waits, and
         // dropping the connection must clean up.
-        c.drain_until_closed_or_idle(Duration::from_millis(100)).await;
+        c.drain_until_closed_or_idle(Duration::from_millis(100))
+            .await;
     })
     .await;
     assert_survived(addr, &store).await;
@@ -126,7 +131,10 @@ async fn mutated_valid_commands() {
 /// Resident memory of this process (client and server both live here), in
 /// KB, or `None` if `ps` isn't available.
 fn rss_kb() -> Option<u64> {
-    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok()?;
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
     String::from_utf8(out.stdout).ok()?.trim().parse().ok()
 }
 
@@ -161,7 +169,10 @@ async fn lies_about_size() {
 
     if let (Some(before), Some(after)) = (before, rss_kb()) {
         let grown_mb = after.saturating_sub(before) / 1024;
-        assert!(grown_mb < 100, "memory grew by {grown_mb} MB for claimed sizes that were never sent");
+        assert!(
+            grown_mb < 100,
+            "memory grew by {grown_mb} MB for claimed sizes that were never sent"
+        );
     }
     drop(liars);
     assert_survived(addr, &store).await;
@@ -191,8 +202,14 @@ async fn slow_client_does_not_slow_others() {
             let mut worst = Duration::ZERO;
             for i in 0..300 {
                 let start = Instant::now();
-                assert_eq!(c.cmd(&["SET", &format!("fast{id}"), &i.to_string()]).await, Frame::ok());
-                assert_eq!(c.cmd(&["GET", &format!("fast{id}")]).await, Frame::bulk(i.to_string()));
+                assert_eq!(
+                    c.cmd(&["SET", &format!("fast{id}"), &i.to_string()]).await,
+                    Frame::ok()
+                );
+                assert_eq!(
+                    c.cmd(&["GET", &format!("fast{id}")]).await,
+                    Frame::bulk(i.to_string())
+                );
                 worst = worst.max(start.elapsed());
             }
             worst
@@ -200,7 +217,10 @@ async fn slow_client_does_not_slow_others() {
     }
     for task in fast {
         let worst = task.await.expect("fast client panicked");
-        assert!(worst < Duration::from_millis(200), "a fast client waited {worst:?}");
+        assert!(
+            worst < Duration::from_millis(200),
+            "a fast client waited {worst:?}"
+        );
     }
     assert_eq!(slow.await.expect("slow client panicked"), Frame::ok());
     let mut c = Client::connect(addr).await;
@@ -246,7 +266,11 @@ async fn disconnect_storm_while_blocked() {
     let store_ref: &Arc<Store> = &store;
     let start = Instant::now();
     while store_ref.total_blocked() < 100 {
-        assert!(start.elapsed() < Duration::from_secs(5), "only {} blocked", store_ref.total_blocked());
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "only {} blocked",
+            store_ref.total_blocked()
+        );
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     store.check_invariants();
@@ -260,7 +284,11 @@ async fn disconnect_storm_while_blocked() {
             c.cmd(&["SELECT", &db.to_string()]).await;
         }
         assert_eq!(c.cmd(&["RPUSH", "q", "v"]).await, Frame::Integer(1));
-        assert_eq!(c.cmd(&["EXISTS", "q"]).await, Frame::Integer(1), "db {db}: nobody took it");
+        assert_eq!(
+            c.cmd(&["EXISTS", "q"]).await,
+            Frame::Integer(1),
+            "db {db}: nobody took it"
+        );
     }
     assert_survived(addr, &store).await;
 }
@@ -277,6 +305,10 @@ async fn hang_up_with_queued_commands_while_blocked() {
     drop(c);
     wait_none_blocked(&store).await;
     let mut d = Client::connect(addr).await;
-    assert_eq!(d.cmd(&["GET", "after"]).await, Frame::NullBulk, "queued commands of a dead client never run");
+    assert_eq!(
+        d.cmd(&["GET", "after"]).await,
+        Frame::NullBulk,
+        "queued commands of a dead client never run"
+    );
     assert_survived(addr, &store).await;
 }

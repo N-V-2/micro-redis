@@ -43,6 +43,7 @@ pub enum Frame {
 }
 
 impl Frame {
+    /// `+OK`.
     pub fn ok() -> Frame {
         Frame::Simple("OK".to_string())
     }
@@ -52,13 +53,18 @@ impl Frame {
         Frame::Error(msg.into())
     }
 
+    /// A bulk string reply.
     pub fn bulk(data: impl Into<Vec<u8>>) -> Frame {
         Frame::Bulk(data.into())
     }
 
     /// Build a request the way redis-cli does: an array of bulk strings.
     pub fn command<A: AsRef<[u8]>>(args: &[A]) -> Frame {
-        Frame::Array(args.iter().map(|a| Frame::Bulk(a.as_ref().to_vec())).collect())
+        Frame::Array(
+            args.iter()
+                .map(|a| Frame::Bulk(a.as_ref().to_vec()))
+                .collect(),
+        )
     }
 
     /// Append the wire encoding of `self` to `out`.
@@ -97,6 +103,7 @@ impl Frame {
         }
     }
 
+    /// The wire encoding of `self` as a new buffer.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         self.encode(&mut out);
@@ -107,7 +114,10 @@ impl Frame {
 /// Simple strings and errors cannot contain CR or LF; replace them with
 /// spaces (this is what Redis does for error messages too).
 fn push_line_safe(out: &mut Vec<u8>, s: &str) {
-    out.extend(s.bytes().map(|b| if b == b'\r' || b == b'\n' { b' ' } else { b }));
+    out.extend(
+        s.bytes()
+            .map(|b| if b == b'\r' || b == b'\n' { b' ' } else { b }),
+    );
     out.extend_from_slice(b"\r\n");
 }
 
@@ -239,7 +249,10 @@ fn find_crlf(buf: &[u8], from: usize) -> Option<usize> {
     if from >= buf.len() {
         return None;
     }
-    buf[from..].windows(2).position(|w| w == b"\r\n").map(|p| p + from)
+    buf[from..]
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .map(|p| p + from)
 }
 
 /// Strict decimal integer, the same rules as Redis' `string2ll`: an optional
@@ -273,7 +286,11 @@ pub fn parse_frame(buf: &[u8]) -> ParseResult<Frame> {
                 return Ok(None);
             };
             let text = String::from_utf8_lossy(&buf[1..cr]).into_owned();
-            let frame = if tag == b'+' { Frame::Simple(text) } else { Frame::Error(text) };
+            let frame = if tag == b'+' {
+                Frame::Simple(text)
+            } else {
+                Frame::Error(text)
+            };
             Ok(Some((frame, cr + 2)))
         }
         b':' => Ok(read_header_int(buf, 0, "integer")?.map(|(n, used)| (Frame::Integer(n), used))),
@@ -395,7 +412,10 @@ mod tests {
     fn inline_commands() {
         assert_eq!(cmd(b"PING\r\n"), Ok(Some((args(&["PING"]), 6))));
         assert_eq!(cmd(b"ping\n"), Ok(Some((args(&["ping"]), 5))));
-        assert_eq!(cmd(b"  SET  k\tv \r\n"), Ok(Some((args(&["SET", "k", "v"]), 13))));
+        assert_eq!(
+            cmd(b"  SET  k\tv \r\n"),
+            Ok(Some((args(&["SET", "k", "v"]), 13)))
+        );
         assert_eq!(cmd(b"\r\n"), Ok(Some((vec![], 2))));
         assert_eq!(cmd(b"PIN"), Ok(None));
     }
@@ -433,11 +453,19 @@ mod tests {
             Frame::NullBulk,
             Frame::NullArray,
             Frame::Array(vec![]),
-            Frame::Array(vec![Frame::bulk("a"), Frame::Array(vec![Frame::Integer(1)]), Frame::NullBulk]),
+            Frame::Array(vec![
+                Frame::bulk("a"),
+                Frame::Array(vec![Frame::Integer(1)]),
+                Frame::NullBulk,
+            ]),
         ];
         for f in frames {
             let bytes = f.to_bytes();
-            assert_eq!(parse_frame(&bytes), Ok(Some((f.clone(), bytes.len()))), "{f:?}");
+            assert_eq!(
+                parse_frame(&bytes),
+                Ok(Some((f.clone(), bytes.len()))),
+                "{f:?}"
+            );
             for cut in 0..bytes.len() {
                 assert_eq!(parse_frame(&bytes[..cut]), Ok(None), "{f:?} cut at {cut}");
             }
@@ -447,7 +475,10 @@ mod tests {
     #[test]
     fn command_frame_parses_as_command() {
         let bytes = Frame::command(&["BLPOP", "a", "b", "0.5"]).to_bytes();
-        assert_eq!(cmd(&bytes), Ok(Some((args(&["BLPOP", "a", "b", "0.5"]), bytes.len()))));
+        assert_eq!(
+            cmd(&bytes),
+            Ok(Some((args(&["BLPOP", "a", "b", "0.5"]), bytes.len())))
+        );
     }
 
     #[test]
@@ -463,7 +494,9 @@ mod tests {
         assert_eq!(parse_int(b"9223372036854775807"), Some(i64::MAX));
         assert_eq!(parse_int(b"-9223372036854775808"), Some(i64::MIN));
         assert_eq!(parse_int(b"9223372036854775808"), None);
-        for bad in ["01", "00", "-0", "-01", "007", "1 ", "1\r", "--1", "0x1", "١"] {
+        for bad in [
+            "01", "00", "-0", "-01", "007", "1 ", "1\r", "--1", "0x1", "١",
+        ] {
             assert_eq!(parse_int(bad.as_bytes()), None, "{bad:?}");
         }
         assert_eq!(parse_int(b"10"), Some(10));

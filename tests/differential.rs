@@ -17,7 +17,7 @@ mod common;
 
 use std::net::SocketAddr;
 
-use common::{start_server, Client};
+use common::{Client, start_server};
 
 type Script = &'static [&'static [&'static str]];
 
@@ -131,13 +131,17 @@ const SCRIPTS: &[(&str, Script)] = &[
     ),
     (
         "select first",
+        &[&["SELECT", "3"], &["SET", "k", "in three"], &["GET", "k"]],
+    ),
+    (
+        "select out of range",
         &[
-            &["SELECT", "3"],
-            &["SET", "k", "in three"],
-            &["GET", "k"],
+            &["SELECT", "16"],
+            &["SELECT", "-1"],
+            &["SELECT", "one"],
+            &["SELECT", "01"],
         ],
     ),
-    ("select out of range", &[&["SELECT", "16"], &["SELECT", "-1"], &["SELECT", "one"], &["SELECT", "01"]]),
     (
         "ping and unknown commands",
         &[
@@ -172,13 +176,18 @@ async fn run_script(addr: SocketAddr, script: Script) -> Vec<Vec<u8>> {
 }
 
 fn show(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).replace('\r', "\\r").replace('\n', "\\n")
+    String::from_utf8_lossy(bytes)
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
 }
 
 #[tokio::test]
 #[ignore = "needs a real Redis: set REDIS_URL_PORT (see the file header)"]
 async fn same_replies_as_real_redis() {
-    let Some(port) = std::env::var("REDIS_URL_PORT").ok().and_then(|p| p.parse::<u16>().ok()) else {
+    let Some(port) = std::env::var("REDIS_URL_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+    else {
         eprintln!("REDIS_URL_PORT not set; skipping");
         return;
     };
@@ -187,7 +196,11 @@ async fn same_replies_as_real_redis() {
     let mut mismatches = Vec::new();
     for (name, script) in SCRIPTS {
         let mut admin = Client::connect(redis).await;
-        assert_eq!(admin.cmd_raw(&["FLUSHALL"]).await, b"+OK\r\n", "FLUSHALL on the real Redis");
+        assert_eq!(
+            admin.cmd_raw(&["FLUSHALL"]).await,
+            b"+OK\r\n",
+            "FLUSHALL on the real Redis"
+        );
         let expected = run_script(redis, script).await;
         let ours = run_script(start_server().await, script).await;
         for ((args, want), got) in script.iter().zip(&expected).zip(&ours) {
@@ -202,5 +215,9 @@ async fn same_replies_as_real_redis() {
     }
     let total: usize = SCRIPTS.iter().map(|(_, s)| s.len()).sum();
     eprintln!("compared {total} replies, {} differ", mismatches.len());
-    assert!(mismatches.is_empty(), "replies differ from real Redis:\n{}", mismatches.join("\n"));
+    assert!(
+        mismatches.is_empty(),
+        "replies differ from real Redis:\n{}",
+        mismatches.join("\n")
+    );
 }

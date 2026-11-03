@@ -7,7 +7,7 @@ mod common;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use common::{assert_err, pong, start_server, start_server_with_store, wait_blocked, Client};
+use common::{Client, assert_err, pong, start_server, start_server_with_store, wait_blocked};
 use micro_redis::resp::Frame;
 
 const WRONGTYPE: &str = "WRONGTYPE Operation against a key holding the wrong kind of value";
@@ -53,7 +53,11 @@ async fn pops_immediately_when_data_exists() {
     assert_eq!(c.cmd(&["BLPOP", "a", "0"]).await, kv("a", "1"));
     assert_eq!(c.cmd(&["BRPOP", "a", "0"]).await, kv("a", "3"));
     assert_eq!(c.cmd(&["blpop", "missing", "a", "0"]).await, kv("a", "2"));
-    assert_eq!(c.cmd(&["EXISTS", "a"]).await, int(0), "emptied list is deleted");
+    assert_eq!(
+        c.cmd(&["EXISTS", "a"]).await,
+        int(0),
+        "emptied list is deleted"
+    );
 }
 
 #[tokio::test]
@@ -63,8 +67,14 @@ async fn times_out_with_nil_array() {
     let start = Instant::now();
     assert_eq!(c.cmd(&["BLPOP", "nope", "0.3"]).await, Frame::NullArray);
     let waited = start.elapsed();
-    assert!(waited >= Duration::from_millis(300), "returned early after {waited:?}");
-    assert!(waited < Duration::from_millis(800), "returned late after {waited:?}");
+    assert!(
+        waited >= Duration::from_millis(300),
+        "returned early after {waited:?}"
+    );
+    assert!(
+        waited < Duration::from_millis(800),
+        "returned late after {waited:?}"
+    );
     assert_eq!(c.cmd(&["BRPOP", "nope", "0.1"]).await, Frame::NullArray);
 }
 
@@ -84,7 +94,10 @@ async fn wrongtype_only_if_a_string_comes_first() {
     c.cmd(&["SET", "s", "str"]).await;
     c.cmd(&["RPUSH", "b", "x"]).await;
     assert_eq!(c.cmd(&["BLPOP", "s", "1"]).await, Frame::error(WRONGTYPE));
-    assert_eq!(c.cmd(&["BLPOP", "s", "b", "1"]).await, Frame::error(WRONGTYPE));
+    assert_eq!(
+        c.cmd(&["BLPOP", "s", "b", "1"]).await,
+        Frame::error(WRONGTYPE)
+    );
     assert_eq!(c.cmd(&["BRPOP", "s", "1"]).await, Frame::error(WRONGTYPE));
     assert_eq!(c.cmd(&["BLPOP", "b", "s", "0.1"]).await, kv("b", "x"));
 }
@@ -93,19 +106,37 @@ async fn wrongtype_only_if_a_string_comes_first() {
 async fn argument_errors() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
-    assert_err(&c.cmd(&["BLPOP"]).await, "ERR wrong number of arguments for 'blpop' command");
-    assert_err(&c.cmd(&["BLPOP", "a"]).await, "ERR wrong number of arguments for 'blpop' command");
-    assert_err(&c.cmd(&["BRPOP", "a"]).await, "ERR wrong number of arguments for 'brpop' command");
-    assert_eq!(c.cmd(&["BLPOP", "a", "-1"]).await, Frame::error("ERR timeout is negative"));
+    assert_err(
+        &c.cmd(&["BLPOP"]).await,
+        "ERR wrong number of arguments for 'blpop' command",
+    );
+    assert_err(
+        &c.cmd(&["BLPOP", "a"]).await,
+        "ERR wrong number of arguments for 'blpop' command",
+    );
+    assert_err(
+        &c.cmd(&["BRPOP", "a"]).await,
+        "ERR wrong number of arguments for 'brpop' command",
+    );
+    assert_eq!(
+        c.cmd(&["BLPOP", "a", "-1"]).await,
+        Frame::error("ERR timeout is negative")
+    );
     for bad in ["abc", "nan", " 1", "inf", "-inf", "1e400", "1e999999"] {
-        assert_eq!(c.cmd(&["BLPOP", "a", bad]).await, Frame::error(NOT_FLOAT), "timeout {bad:?}");
+        assert_eq!(
+            c.cmd(&["BLPOP", "a", bad]).await,
+            Frame::error(NOT_FLOAT),
+            "timeout {bad:?}"
+        );
     }
     assert_eq!(
-        c.cmd(&["BLPOP", "k1", "k2", "k3", "k4", "k5", "k6", "0.01"]).await,
+        c.cmd(&["BLPOP", "k1", "k2", "k3", "k4", "k5", "k6", "0.01"])
+            .await,
         Frame::error("ERR too many keys for 'blpop' command (at most 5)")
     );
     assert_eq!(
-        c.cmd(&["BRPOP", "k1", "k2", "k3", "k4", "k5", "k6", "0.01"]).await,
+        c.cmd(&["BRPOP", "k1", "k2", "k3", "k4", "k5", "k6", "0.01"])
+            .await,
         Frame::error("ERR too many keys for 'brpop' command (at most 5)")
     );
 }
@@ -114,12 +145,23 @@ async fn argument_errors() {
 async fn exactly_five_keys_and_float_forms_are_accepted() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
-    assert_eq!(c.cmd(&["BLPOP", "k1", "k2", "k3", "k4", "k5", "0.01"]).await, Frame::NullArray);
+    assert_eq!(
+        c.cmd(&["BLPOP", "k1", "k2", "k3", "k4", "k5", "0.01"])
+            .await,
+        Frame::NullArray
+    );
     for ok in ["1e-1", ".05", "0.05"] {
-        assert_eq!(c.cmd(&["BLPOP", "missing", ok]).await, Frame::NullArray, "timeout {ok:?}");
+        assert_eq!(
+            c.cmd(&["BLPOP", "missing", ok]).await,
+            Frame::NullArray,
+            "timeout {ok:?}"
+        );
     }
     c.cmd(&["RPUSH", "k5", "v"]).await;
-    assert_eq!(c.cmd(&["BLPOP", "k1", "k2", "k3", "k4", "k5", "0"]).await, kv("k5", "v"));
+    assert_eq!(
+        c.cmd(&["BLPOP", "k1", "k2", "k3", "k4", "k5", "0"]).await,
+        kv("k5", "v")
+    );
 }
 
 #[tokio::test]
@@ -136,7 +178,10 @@ async fn data_command_closes_select_window() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
     assert_eq!(c.cmd(&["BLPOP", "x", "0.01"]).await, Frame::NullArray);
-    assert_err(&c.cmd(&["SELECT", "1"]).await, "ERR SELECT is only allowed at the start");
+    assert_err(
+        &c.cmd(&["SELECT", "1"]).await,
+        "ERR SELECT is only allowed at the start",
+    );
 }
 
 #[tokio::test]
@@ -161,7 +206,11 @@ async fn block_then_push() {
     let mut b = Client::connect(addr).await;
     a.send(&["BLPOP", "q", "0"]).await;
     wait_blocked(&store, 0, 1).await;
-    assert_eq!(b.cmd(&["RPUSH", "q", "v"]).await, int(1), "length before the handoff");
+    assert_eq!(
+        b.cmd(&["RPUSH", "q", "v"]).await,
+        int(1),
+        "length before the handoff"
+    );
     assert_eq!(a.read_frame().await, kv("q", "v"));
     assert_eq!(b.cmd(&["EXISTS", "q"]).await, int(0));
     assert_eq!(store.lock(0).blocked_count(), 0);
@@ -251,7 +300,11 @@ async fn databases_are_isolated_for_blocking() {
 
     let mut db0 = client_on_db(addr, 0).await;
     assert_eq!(db0.cmd(&["RPUSH", "q", "zero"]).await, int(1));
-    assert_eq!(store.lock(1).blocked_count(), 1, "a push in DB 0 must not serve DB 1");
+    assert_eq!(
+        store.lock(1).blocked_count(),
+        1,
+        "a push in DB 0 must not serve DB 1"
+    );
 
     let mut db1 = client_on_db(addr, 1).await;
     assert_eq!(db1.cmd(&["RPUSH", "q", "one"]).await, int(1));
@@ -303,7 +356,11 @@ async fn no_lock_is_held_while_waiting() {
     assert_eq!(b.cmd(&["RPUSH", "other", "x"]).await, int(1));
     assert_eq!(b.cmd(&["EXISTS", "q", "other"]).await, int(1));
     assert_eq!(c.cmd(&["PING"]).await, pong());
-    assert!(start.elapsed() < quick, "took {:?} while a client was blocked", start.elapsed());
+    assert!(
+        start.elapsed() < quick,
+        "took {:?} while a client was blocked",
+        start.elapsed()
+    );
 
     assert_eq!(b.cmd(&["RPUSH", "q", "done"]).await, int(1));
     assert_eq!(a.read_frame().await, kv("q", "done"));
@@ -367,7 +424,11 @@ async fn timeout_vs_push_race_delivers_exactly_once() {
             let value = format!("v{n}");
             // 3 of 4 pushes land in 9..11 ms; the rest anywhere in 0..20 ms.
             let jitter = (n * 7919) % 20_000;
-            let delay = Duration::from_micros(if n.is_multiple_of(4) { jitter } else { 9_000 + jitter % 2_000 });
+            // (A `match`, because `u64::is_multiple_of` needs Rust 1.87.)
+            let delay = Duration::from_micros(match n % 4 {
+                0 => jitter,
+                _ => 9_000 + jitter % 2_000,
+            });
             tasks.push(tokio::spawn(async move {
                 let (got, pushed) = tokio::join!(waiter.cmd(&["BLPOP", "race", "0.01"]), async {
                     tokio::time::sleep(delay).await;
@@ -395,11 +456,18 @@ async fn timeout_vs_push_race_delivers_exactly_once() {
 
     let total = ROUNDS * PAIRS;
     for n in 0..total {
-        assert_eq!(seen.get(&format!("v{n}")), Some(&1), "v{n} must be seen exactly once");
+        assert_eq!(
+            seen.get(&format!("v{n}")),
+            Some(&1),
+            "v{n} must be seen exactly once"
+        );
     }
     assert_eq!(seen.len() as u64, total);
     // Both outcomes happened, so the race was actually exercised.
-    assert!(by_waiter > 0 && by_drain > 0, "waiters got {by_waiter}, drain got {by_drain}");
+    assert!(
+        by_waiter > 0 && by_drain > 0,
+        "waiters got {by_waiter}, drain got {by_drain}"
+    );
 }
 
 /// 4 producers push 500 jobs each while 4 consumers BLPOP them. Nothing is
@@ -430,7 +498,10 @@ async fn producers_and_consumers() {
         producers.push(tokio::spawn(async move {
             let mut c = Client::connect(addr).await;
             for seq in 0..JOBS {
-                assert!(matches!(c.cmd(&["RPUSH", "jobs", &format!("p{p}-{seq}")]).await, Frame::Integer(_)));
+                assert!(matches!(
+                    c.cmd(&["RPUSH", "jobs", &format!("p{p}-{seq}")]).await,
+                    Frame::Integer(_)
+                ));
             }
         }));
     }
@@ -458,8 +529,9 @@ async fn producers_and_consumers() {
         all.extend(got);
     }
     all.sort();
-    let mut expected: Vec<String> =
-        (0..PRODUCERS).flat_map(|p| (0..JOBS).map(move |seq| format!("p{p}-{seq}"))).collect();
+    let mut expected: Vec<String> = (0..PRODUCERS)
+        .flat_map(|p| (0..JOBS).map(move |seq| format!("p{p}-{seq}")))
+        .collect();
     expected.sort();
     assert_eq!(all, expected, "every job received exactly once");
     assert_eq!(stopper.cmd(&["EXISTS", "jobs"]).await, int(0));
@@ -483,6 +555,10 @@ async fn many_timeouts_at_once() {
     for t in tasks {
         assert_eq!(t.await.expect("client panicked"), Frame::NullArray);
     }
-    assert!(start.elapsed() < Duration::from_secs(1), "took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "took {:?}",
+        start.elapsed()
+    );
     assert_eq!(store.lock(0).blocked_count(), 0, "leaked waiters");
 }

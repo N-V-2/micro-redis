@@ -34,10 +34,15 @@ pub enum Op {
     Get,
     Set(Vec<u8>),
     /// LPUSH (`left`) or RPUSH.
-    Push { left: bool, values: Vec<Vec<u8>> },
+    Push {
+        left: bool,
+        values: Vec<Vec<u8>>,
+    },
     Exists,
     /// BLPOP (`left`) or BRPOP, on this one key.
-    Pop { left: bool },
+    Pop {
+        left: bool,
+    },
 }
 
 /// A completed operation: what was asked, what came back, and when.
@@ -101,10 +106,21 @@ impl State {
             (Op::Pop { .. }, State::Str(_)) => wrongtype(),
             (Op::Pop { left }, State::List(list)) => {
                 let mut list = list.clone();
-                let value = if *left { list.pop_front() } else { list.pop_back() };
+                let value = if *left {
+                    list.pop_front()
+                } else {
+                    list.pop_back()
+                };
                 let value = value.expect("model lists are never empty");
-                let next = if list.is_empty() { State::Missing } else { State::List(list) };
-                (next, Frame::Array(vec![Frame::Bulk(key.to_vec()), Frame::Bulk(value)]))
+                let next = if list.is_empty() {
+                    State::Missing
+                } else {
+                    State::List(list)
+                };
+                (
+                    next,
+                    Frame::Array(vec![Frame::Bulk(key.to_vec()), Frame::Bulk(value)]),
+                )
             }
         }
     }
@@ -112,12 +128,24 @@ impl State {
 
 /// Is this single-key history linearizable?
 pub fn check_key(events: &[Event]) -> bool {
-    assert!(events.len() <= 128, "the bitset holds at most 128 operations per key");
-    let Some(first) = events.first() else { return true };
-    assert!(events.iter().all(|e| e.key == first.key), "check_key takes one key's events");
+    assert!(
+        events.len() <= 128,
+        "the bitset holds at most 128 operations per key"
+    );
+    let Some(first) = events.first() else {
+        return true;
+    };
+    assert!(
+        events.iter().all(|e| e.key == first.key),
+        "check_key takes one key's events"
+    );
     let mut events = events.to_vec();
     events.sort_by_key(|e| e.invoke);
-    let all = if events.len() == 128 { u128::MAX } else { (1u128 << events.len()) - 1 };
+    let all = if events.len() == 128 {
+        u128::MAX
+    } else {
+        (1u128 << events.len()) - 1
+    };
     let mut seen = HashSet::new();
     search(&events, &first.key, all, 0, &State::Missing, &mut seen)
 }
@@ -133,8 +161,16 @@ fn search(
     if done == all {
         return true;
     }
-    let pending = || events.iter().enumerate().filter(move |(i, _)| done & (1 << i) == 0);
-    let earliest_return = pending().map(|(_, e)| e.ret).min().expect("something is pending");
+    let pending = || {
+        events
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| done & (1 << i) == 0)
+    };
+    let earliest_return = pending()
+        .map(|(_, e)| e.ret)
+        .min()
+        .expect("something is pending");
     for (i, e) in pending() {
         // Sorted by invoke: everything from here on started after some
         // pending operation had already returned.
@@ -173,9 +209,15 @@ pub fn check_history(events: &[Event]) -> Result<(), String> {
 pub fn describe(key: &[u8], events: &[Event]) -> String {
     let mut sorted = events.to_vec();
     sorted.sort_by_key(|e| e.invoke);
-    let start = sorted.first().map(|e| e.invoke).unwrap_or_else(Instant::now);
+    let start = sorted
+        .first()
+        .map(|e| e.invoke)
+        .unwrap_or_else(Instant::now);
     let us = |t: Instant| t.duration_since(start).as_micros();
-    let mut out = format!("history of key {:?} is NOT linearizable:\n", String::from_utf8_lossy(key));
+    let mut out = format!(
+        "history of key {:?} is NOT linearizable:\n",
+        String::from_utf8_lossy(key)
+    );
     for e in &sorted {
         out.push_str(&format!(
             "  client {:>2}  [{:>7} .. {:>7}] µs  {:<28} -> {}\n",
@@ -211,6 +253,9 @@ fn show_frame(frame: &Frame) -> String {
         Frame::Integer(n) => format!("(integer) {n}"),
         Frame::Bulk(v) => format!("{:?}", s(v)),
         Frame::NullBulk | Frame::NullArray => "(nil)".into(),
-        Frame::Array(items) => format!("[{}]", items.iter().map(show_frame).collect::<Vec<_>>().join(", ")),
+        Frame::Array(items) => format!(
+            "[{}]",
+            items.iter().map(show_frame).collect::<Vec<_>>().join(", ")
+        ),
     }
 }

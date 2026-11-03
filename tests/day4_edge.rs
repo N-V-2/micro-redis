@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{assert_err, pong, start_server, start_server_with_store, wait_blocked, Client};
+use common::{Client, assert_err, pong, start_server, start_server_with_store, wait_blocked};
 use micro_redis::resp::Frame;
 
 const NOT_INT: &str = "ERR value is not an integer or out of range";
@@ -26,11 +26,23 @@ fn int(n: i64) -> Frame {
 async fn select_rejects_non_canonical_integers() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
-    for bad in ["01", "00", "-0", "+1", " 1", "1 ", "1.0", "0x1", "", "1e1", "١"] {
-        assert_eq!(c.cmd(&["SELECT", bad]).await, Frame::error(NOT_INT), "SELECT {bad:?}");
+    for bad in [
+        "01", "00", "-0", "+1", " 1", "1 ", "1.0", "0x1", "", "1e1", "١",
+    ] {
+        assert_eq!(
+            c.cmd(&["SELECT", bad]).await,
+            Frame::error(NOT_INT),
+            "SELECT {bad:?}"
+        );
     }
-    assert_eq!(c.cmd(&["SELECT", "99999999999999999999"]).await, Frame::error(NOT_INT));
-    assert_eq!(c.cmd(&["SELECT", "9223372036854775807"]).await, Frame::error("ERR DB index is out of range"));
+    assert_eq!(
+        c.cmd(&["SELECT", "99999999999999999999"]).await,
+        Frame::error(NOT_INT)
+    );
+    assert_eq!(
+        c.cmd(&["SELECT", "9223372036854775807"]).await,
+        Frame::error("ERR DB index is out of range")
+    );
     // None of those closed the SELECT window.
     assert_eq!(c.cmd(&["SELECT", "10"]).await, Frame::ok());
 }
@@ -78,9 +90,18 @@ async fn binary_keys_and_values_round_trip() {
     assert_eq!(c.cmd(&[b"EXISTS".as_slice(), key]).await, int(1));
 
     let list: &[u8] = b"\0list\r\n";
-    assert_eq!(c.cmd(&[b"RPUSH".as_slice(), list, value, b"\0"]).await, int(2));
-    assert_eq!(c.cmd(&[b"BLPOP".as_slice(), list, b"0"]).await, kv(list, value));
-    assert_eq!(c.cmd(&[b"BRPOP".as_slice(), list, b"0"]).await, kv(list, b"\0"));
+    assert_eq!(
+        c.cmd(&[b"RPUSH".as_slice(), list, value, b"\0"]).await,
+        int(2)
+    );
+    assert_eq!(
+        c.cmd(&[b"BLPOP".as_slice(), list, b"0"]).await,
+        kv(list, value)
+    );
+    assert_eq!(
+        c.cmd(&[b"BRPOP".as_slice(), list, b"0"]).await,
+        kv(list, b"\0")
+    );
 }
 
 #[tokio::test]
@@ -121,7 +142,11 @@ async fn zero_timeouts_wait_forever() {
         wait_blocked(&store, 0, 1).await;
         // Still blocked well after any "small" timeout would have fired.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(store.lock(0).blocked_count(), 1, "timeout {zero:?} must mean forever");
+        assert_eq!(
+            store.lock(0).blocked_count(),
+            1,
+            "timeout {zero:?} must mean forever"
+        );
         let mut b = Client::connect(addr).await;
         assert_eq!(b.cmd(&["RPUSH", "q", zero]).await, int(1));
         assert_eq!(a.read_frame().await, kv(b"q", zero.as_bytes()));
@@ -135,12 +160,26 @@ async fn timeout_formats() {
     // A valid timeout with data present pops at once (so "1." doesn't wait).
     for ok in ["1.", "1e-3", "+0.01", "1E-3", "0.5e1"] {
         c.cmd(&["RPUSH", "q", ok]).await;
-        assert_eq!(c.cmd(&["BLPOP", "q", ok]).await, kv(b"q", ok.as_bytes()), "timeout {ok:?}");
+        assert_eq!(
+            c.cmd(&["BLPOP", "q", ok]).await,
+            kv(b"q", ok.as_bytes()),
+            "timeout {ok:?}"
+        );
     }
     assert_eq!(c.cmd(&["BLPOP", "missing", "1e-3"]).await, Frame::NullArray);
-    for bad in ["0.01 ", "1e3x", "", ".", "e3", "1,5", "0x10", "inf", "+inf", "NaN"] {
-        assert_eq!(c.cmd(&["BLPOP", "q", bad]).await, Frame::error(NOT_FLOAT), "timeout {bad:?}");
-        assert_eq!(c.cmd(&["BRPOP", "q", bad]).await, Frame::error(NOT_FLOAT), "timeout {bad:?}");
+    for bad in [
+        "0.01 ", "1e3x", "", ".", "e3", "1,5", "0x10", "inf", "+inf", "NaN",
+    ] {
+        assert_eq!(
+            c.cmd(&["BLPOP", "q", bad]).await,
+            Frame::error(NOT_FLOAT),
+            "timeout {bad:?}"
+        );
+        assert_eq!(
+            c.cmd(&["BRPOP", "q", bad]).await,
+            Frame::error(NOT_FLOAT),
+            "timeout {bad:?}"
+        );
     }
 }
 
@@ -149,12 +188,18 @@ async fn oversized_bulk_length_is_a_protocol_error() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
     c.send_raw(b"*1\r\n$999999999999\r\n").await;
-    assert_eq!(c.read_frame().await, Frame::error("ERR Protocol error: invalid bulk length"));
+    assert_eq!(
+        c.read_frame().await,
+        Frame::error("ERR Protocol error: invalid bulk length")
+    );
     assert!(c.is_closed_by_server().await);
 
     let mut c = Client::connect(addr).await;
     c.send_raw(b"*1\r\n$-5\r\n").await;
-    assert_eq!(c.read_frame().await, Frame::error("ERR Protocol error: invalid bulk length"));
+    assert_eq!(
+        c.read_frame().await,
+        Frame::error("ERR Protocol error: invalid bulk length")
+    );
     assert!(c.is_closed_by_server().await);
 }
 
@@ -163,7 +208,10 @@ async fn oversized_multibulk_length_is_a_protocol_error() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
     c.send_raw(b"*99999999999\r\n").await;
-    assert_eq!(c.read_frame().await, Frame::error("ERR Protocol error: invalid multibulk length"));
+    assert_eq!(
+        c.read_frame().await,
+        Frame::error("ERR Protocol error: invalid multibulk length")
+    );
     assert!(c.is_closed_by_server().await);
 }
 
@@ -201,7 +249,9 @@ async fn arity_errors_use_the_lowercase_name() {
         let name = args[0].to_lowercase();
         assert_eq!(
             c.cmd(args).await,
-            Frame::error(format!("ERR wrong number of arguments for '{name}' command")),
+            Frame::error(format!(
+                "ERR wrong number of arguments for '{name}' command"
+            )),
             "{args:?}"
         );
     }
@@ -238,7 +288,10 @@ async fn select_window_is_closed_by_every_data_command() {
     for args in closers {
         let mut c = Client::connect(addr).await;
         let _ = c.cmd(args).await;
-        assert_err(&c.cmd(&["SELECT", "1"]).await, "ERR SELECT is only allowed at the start");
+        assert_err(
+            &c.cmd(&["SELECT", "1"]).await,
+            "ERR SELECT is only allowed at the start",
+        );
     }
 }
 
@@ -276,7 +329,11 @@ async fn everything_works_after_another_client_sends_garbage() {
 
     let mut c = Client::connect(addr).await;
     assert_eq!(c.cmd(&["PING"]).await, pong());
-    assert_eq!(c.cmd(&["GET", "s"]).await, Frame::bulk("kept"), "data written before the garbage is still there");
+    assert_eq!(
+        c.cmd(&["GET", "s"]).await,
+        Frame::bulk("kept"),
+        "data written before the garbage is still there"
+    );
     assert_eq!(c.cmd(&["EXISTS", "s", "l"]).await, int(2));
     assert_eq!(c.cmd(&["SET", "t", "new"]).await, Frame::ok());
     assert_eq!(c.cmd(&["LPUSH", "l", "z"]).await, int(3));
@@ -294,15 +351,32 @@ async fn unknown_commands_do_not_close_anything() {
     c.cmd(&["SET", "k", "v"]).await;
     let cases: &[(&[&str], &str)] = &[
         (&["FLUSHALL"], "ERR unknown command 'FLUSHALL'"),
-        (&["DEL", "k"], "ERR unknown command 'DEL', with args beginning with: 'k' "),
-        (&["LRANGE", "q", "0", "-1"], "ERR unknown command 'LRANGE', with args beginning with: 'q' '0' '-1' "),
-        (&["LPOP", "q"], "ERR unknown command 'LPOP', with args beginning with: 'q' "),
+        (
+            &["DEL", "k"],
+            "ERR unknown command 'DEL', with args beginning with: 'k' ",
+        ),
+        (
+            &["LRANGE", "q", "0", "-1"],
+            "ERR unknown command 'LRANGE', with args beginning with: 'q' '0' '-1' ",
+        ),
+        (
+            &["LPOP", "q"],
+            "ERR unknown command 'LPOP', with args beginning with: 'q' ",
+        ),
     ];
     for (args, expected) in cases {
         assert_eq!(c.cmd(args).await, Frame::error(*expected));
-        assert_eq!(c.cmd(&["PING"]).await, pong(), "connection still works after {args:?}");
+        assert_eq!(
+            c.cmd(&["PING"]).await,
+            pong(),
+            "connection still works after {args:?}"
+        );
     }
-    assert_eq!(c.cmd(&["GET", "k"]).await, Frame::bulk("v"), "DEL did nothing");
+    assert_eq!(
+        c.cmd(&["GET", "k"]).await,
+        Frame::bulk("v"),
+        "DEL did nothing"
+    );
 }
 
 #[tokio::test]
@@ -310,13 +384,21 @@ async fn five_keys_ok_six_keys_rejected() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
     for (cmd, name) in [("BLPOP", "blpop"), ("BRPOP", "brpop")] {
-        assert_eq!(c.cmd(&[cmd, "a", "b", "c", "d", "e", "0.01"]).await, Frame::NullArray);
+        assert_eq!(
+            c.cmd(&[cmd, "a", "b", "c", "d", "e", "0.01"]).await,
+            Frame::NullArray
+        );
         assert_eq!(
             c.cmd(&[cmd, "a", "b", "c", "d", "e", "f", "0.01"]).await,
-            Frame::error(format!("ERR too many keys for '{name}' command (at most 5)"))
+            Frame::error(format!(
+                "ERR too many keys for '{name}' command (at most 5)"
+            ))
         );
         c.cmd(&["RPUSH", "e", "x"]).await;
-        assert_eq!(c.cmd(&[cmd, "a", "b", "c", "d", "e", "0"]).await, kv(b"e", b"x"));
+        assert_eq!(
+            c.cmd(&[cmd, "a", "b", "c", "d", "e", "0"]).await,
+            kv(b"e", b"x")
+        );
     }
 }
 
@@ -332,7 +414,11 @@ async fn same_key_five_times_registers_and_is_served_once() {
     assert_eq!(b.cmd(&["RPUSH", "q", "a", "b"]).await, int(2));
     assert_eq!(a.read_frame().await, kv(b"q", b"a"));
     assert_eq!(store.lock(0).blocked_count(), 0);
-    assert_eq!(b.cmd(&["BLPOP", "q", "0"]).await, kv(b"q", b"b"), "served once: b is still there");
+    assert_eq!(
+        b.cmd(&["BLPOP", "q", "0"]).await,
+        kv(b"q", b"b"),
+        "served once: b is still there"
+    );
     store.check_invariants();
 }
 
@@ -359,7 +445,11 @@ async fn blocked_in_every_database_at_once() {
         let value = format!("for-db-{db}");
         assert_eq!(pusher.cmd(&["RPUSH", "q", &value]).await, int(1));
         assert_eq!(waiter.read_frame().await, kv(b"q", value.as_bytes()));
-        assert_eq!(store.total_blocked(), 15 - db, "only db {db}'s client was served");
+        assert_eq!(
+            store.total_blocked(),
+            15 - db,
+            "only db {db}'s client was served"
+        );
     }
     store.check_invariants();
 }

@@ -1,3 +1,5 @@
 /target
 **/*.rs.bk
-Cargo.lock
+
+# Private demo notes, not for submission
+DEMO-NOTES.md

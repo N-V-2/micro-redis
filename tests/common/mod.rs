@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use micro_redis::db::Store;
-use micro_redis::resp::{parse_frame, Frame};
+use micro_redis::resp::{Frame, parse_frame};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -84,7 +84,10 @@ pub async fn wait_blocked(store: &Store, db: usize, n: usize) {
         if blocked == n {
             return;
         }
-        assert!(start.elapsed() < REPLY_TIMEOUT, "expected {n} blocked clients in db {db}, still {blocked}");
+        assert!(
+            start.elapsed() < REPLY_TIMEOUT,
+            "expected {n} blocked clients in db {db}, still {blocked}"
+        );
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
@@ -98,7 +101,10 @@ impl Client {
     pub async fn connect(addr: SocketAddr) -> Client {
         let stream = TcpStream::connect(addr).await.expect("connect");
         stream.set_nodelay(true).expect("nodelay");
-        Client { stream, buf: Vec::new() }
+        Client {
+            stream,
+            buf: Vec::new(),
+        }
     }
 
     /// Send a command as an array of bulk strings and wait for the reply.
@@ -146,7 +152,10 @@ impl Client {
             }
             let mut chunk = [0u8; 4096];
             let n = self.stream.read(&mut chunk).await.expect("read");
-            assert!(n > 0, "server closed the connection while we waited for a reply");
+            assert!(
+                n > 0,
+                "server closed the connection while we waited for a reply"
+            );
             self.buf.extend_from_slice(&chunk[..n]);
         }
     }
@@ -168,7 +177,10 @@ impl Client {
     /// True if the server closes the connection within REPLY_TIMEOUT.
     pub async fn is_closed_by_server(&mut self) -> bool {
         let mut chunk = [0u8; 64];
-        matches!(tokio::time::timeout(REPLY_TIMEOUT, self.stream.read(&mut chunk)).await, Ok(Ok(0)) | Ok(Err(_)))
+        matches!(
+            tokio::time::timeout(REPLY_TIMEOUT, self.stream.read(&mut chunk)).await,
+            Ok(Ok(0)) | Ok(Err(_))
+        )
     }
 }
 
@@ -194,7 +206,10 @@ pub async fn wait_none_blocked(store: &Store) {
         if blocked == 0 {
             return;
         }
-        assert!(start.elapsed() < REPLY_TIMEOUT, "{blocked} clients still blocked (leaked waiters?)");
+        assert!(
+            start.elapsed() < REPLY_TIMEOUT,
+            "{blocked} clients still blocked (leaked waiters?)"
+        );
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
@@ -257,9 +272,15 @@ impl Rng {
 /// A seed for a randomized test: `TEST_SEED` from the environment if set (to
 /// replay a failure), otherwise the clock. Printed so failures can be replayed.
 pub fn test_seed(name: &str) -> u64 {
-    let seed = std::env::var("TEST_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
-    });
+    let seed = std::env::var("TEST_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(1)
+        });
     eprintln!("{name}: seed {seed} (replay with TEST_SEED={seed})");
     seed
 }

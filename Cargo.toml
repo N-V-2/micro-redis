@@ -2,6 +2,8 @@
 name = "micro-redis"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "A small Redis-compatible (RESP2) server built on tokio, with linearizable blocking pops"
 
 [dependencies]
 tokio = { version = "1.54.1", features = ["full"] }

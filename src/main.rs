@@ -1,7 +1,10 @@
+//! The `micro-redis` binary: parse the command-line flags, start tokio's
+//! multi-threaded runtime, bind the port and serve clients until killed.
+
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use micro_redis::cli::{parse_args, Action, USAGE};
+use micro_redis::cli::{Action, USAGE, parse_args};
 
 fn main() -> ExitCode {
     let config = match parse_args(std::env::args().skip(1)) {
@@ -17,7 +20,10 @@ fn main() -> ExitCode {
     };
 
     // One worker thread per CPU core by default.
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("error: could not start the tokio runtime: {e}");

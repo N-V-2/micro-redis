@@ -1,8 +1,10 @@
 //! micro-redis: a small Redis-compatible server built on tokio.
 //!
 //! * [`resp`]: RESP2 wire format (pure std, no I/O).
-//! * [`session`]: per-connection state and command dispatch (pure std).
-//! * [`db`]: the 16 databases, one mutex each (pure std).
+//! * [`session`]: per-connection state and command dispatch (synchronous,
+//!   no I/O).
+//! * [`db`]: the 16 databases, one mutex each, holding the data and the
+//!   blocked clients (synchronous, no I/O).
 //! * [`cli`]: command-line flags.
 //! * [`serve`] / [`handle_connection`]: the tokio networking glue.
 
@@ -19,8 +21,8 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use crate::db::{Served, Store, WaiterId};
-use crate::resp::{parse_command, Frame};
-use crate::session::{key_value, Outcome, Session};
+use crate::resp::{Frame, parse_command};
+use crate::session::{Outcome, Session, key_value};
 
 /// Accept connections forever, one tokio task per client.
 ///
@@ -84,12 +86,23 @@ where
                     }
                     match session.handle(&store, &args) {
                         Outcome::Reply(frame) => frame.encode(&mut out),
-                        Outcome::Block { db, id, rx, deadline } => {
+                        Outcome::Block {
+                            db,
+                            id,
+                            rx,
+                            deadline,
+                        } => {
                             if !out.is_empty() {
                                 stream.write_all(&out).await?;
                                 out.clear();
                             }
-                            let blocked = Blocked { store: &store, db, id, rx, deadline };
+                            let blocked = Blocked {
+                                store: &store,
+                                db,
+                                id,
+                                rx,
+                                deadline,
+                            };
                             match blocked.wait(&mut stream, &mut buf, &mut chunk).await {
                                 Some(frame) => frame.encode(&mut out),
                                 None => return Ok(()), // disconnected while blocked
@@ -207,7 +220,13 @@ mod tests {
         let BPop::Blocked(id, rx) = store.lock(0).bpop(&[b"q".to_vec()], End::Left) else {
             panic!("expected to block");
         };
-        Blocked { store, db: 0, id, rx, deadline }
+        Blocked {
+            store,
+            db: 0,
+            id,
+            rx,
+            deadline,
+        }
     }
 
     /// The losing interleaving of the timeout-vs-push race, set up exactly:
@@ -237,10 +256,17 @@ mod tests {
             // Let the timer driver fire the waiter's timer (it is not polled
             // meanwhile), then serve it with a push.
             tokio::time::sleep(Duration::from_millis(3)).await;
-            store.lock(0).push(b"q", &[b"v".to_vec()], End::Right).unwrap();
+            store
+                .lock(0)
+                .push(b"q", &[b"v".to_vec()], End::Right)
+                .unwrap();
 
             assert_eq!(wait.await, Some(key_value(b"q".to_vec(), b"v".to_vec())));
-            assert_eq!(store.lock(0).list(b"q"), None, "the element was handed over, not left behind");
+            assert_eq!(
+                store.lock(0).list(b"q"),
+                None,
+                "the element was handed over, not left behind"
+            );
         }
     }
 
@@ -249,11 +275,20 @@ mod tests {
         let store = Store::new();
         let blocked = block(&store, Some(Instant::now()));
         let (_client, mut server) = tokio::io::duplex(64);
-        let reply = blocked.wait(&mut server, &mut Vec::new(), &mut [0u8; 64]).await;
+        let reply = blocked
+            .wait(&mut server, &mut Vec::new(), &mut [0u8; 64])
+            .await;
         assert_eq!(reply, Some(Frame::NullArray));
         assert_eq!(store.lock(0).blocked_count(), 0);
-        store.lock(0).push(b"q", &[b"v".to_vec()], End::Right).unwrap();
-        assert_eq!(store.lock(0).list(b"q").map(|l| l.len()), Some(1), "nobody took it");
+        store
+            .lock(0)
+            .push(b"q", &[b"v".to_vec()], End::Right)
+            .unwrap();
+        assert_eq!(
+            store.lock(0).list(b"q").map(|l| l.len()),
+            Some(1),
+            "nobody took it"
+        );
     }
 
     #[tokio::test]
@@ -262,7 +297,12 @@ mod tests {
         let blocked = block(&store, None);
         let (client, mut server) = tokio::io::duplex(64);
         drop(client);
-        assert_eq!(blocked.wait(&mut server, &mut Vec::new(), &mut [0u8; 64]).await, None);
+        assert_eq!(
+            blocked
+                .wait(&mut server, &mut Vec::new(), &mut [0u8; 64])
+                .await,
+            None
+        );
         assert_eq!(store.lock(0).blocked_count(), 0);
     }
 }

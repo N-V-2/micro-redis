@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{assert_err, pong, start_server, Client};
+use common::{Client, assert_err, pong, start_server};
 use micro_redis::resp::Frame;
 
 #[tokio::test]
@@ -13,9 +13,15 @@ async fn ping_without_and_with_message() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
     assert_eq!(c.cmd(&["PING"]).await, pong());
-    assert_eq!(c.cmd(&["ping", "hello world"]).await, Frame::bulk("hello world"));
+    assert_eq!(
+        c.cmd(&["ping", "hello world"]).await,
+        Frame::bulk("hello world")
+    );
     assert_eq!(c.cmd(&["PING", ""]).await, Frame::bulk(""));
-    assert_err(&c.cmd(&["PING", "a", "b"]).await, "ERR wrong number of arguments");
+    assert_err(
+        &c.cmd(&["PING", "a", "b"]).await,
+        "ERR wrong number of arguments",
+    );
 }
 
 #[tokio::test]
@@ -23,7 +29,10 @@ async fn ping_is_binary_safe() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
     let payload: &[u8] = b"a\r\nb\0\xff";
-    assert_eq!(c.cmd(&[b"PING".as_slice(), payload]).await, Frame::bulk(payload));
+    assert_eq!(
+        c.cmd(&[b"PING".as_slice(), payload]).await,
+        Frame::bulk(payload)
+    );
 }
 
 #[tokio::test]
@@ -60,7 +69,10 @@ async fn blank_lines_are_ignored() {
 async fn unknown_command_is_an_error_not_a_disconnect() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
-    assert_err(&c.cmd(&["FLUSHALL"]).await, "ERR unknown command 'FLUSHALL'");
+    assert_err(
+        &c.cmd(&["FLUSHALL"]).await,
+        "ERR unknown command 'FLUSHALL'",
+    );
     assert_eq!(c.cmd(&["PING"]).await, pong());
 }
 
@@ -91,18 +103,36 @@ async fn select_twice_is_rejected() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
     assert_eq!(c.cmd(&["SELECT", "1"]).await, Frame::ok());
-    assert_err(&c.cmd(&["SELECT", "2"]).await, "ERR SELECT is only allowed at the start");
+    assert_err(
+        &c.cmd(&["SELECT", "2"]).await,
+        "ERR SELECT is only allowed at the start",
+    );
 }
 
 #[tokio::test]
 async fn select_bad_arguments() {
     let addr = start_server().await;
     let mut c = Client::connect(addr).await;
-    assert_err(&c.cmd(&["SELECT"]).await, "ERR wrong number of arguments for 'select'");
-    assert_err(&c.cmd(&["SELECT", "1", "2"]).await, "ERR wrong number of arguments");
-    assert_err(&c.cmd(&["SELECT", "16"]).await, "ERR DB index is out of range");
-    assert_err(&c.cmd(&["SELECT", "-1"]).await, "ERR DB index is out of range");
-    assert_err(&c.cmd(&["SELECT", "one"]).await, "ERR value is not an integer");
+    assert_err(
+        &c.cmd(&["SELECT"]).await,
+        "ERR wrong number of arguments for 'select'",
+    );
+    assert_err(
+        &c.cmd(&["SELECT", "1", "2"]).await,
+        "ERR wrong number of arguments",
+    );
+    assert_err(
+        &c.cmd(&["SELECT", "16"]).await,
+        "ERR DB index is out of range",
+    );
+    assert_err(
+        &c.cmd(&["SELECT", "-1"]).await,
+        "ERR DB index is out of range",
+    );
+    assert_err(
+        &c.cmd(&["SELECT", "one"]).await,
+        "ERR value is not an integer",
+    );
     // None of those counted as the start of the session.
     assert_eq!(c.cmd(&["SELECT", "3"]).await, Frame::ok());
 }

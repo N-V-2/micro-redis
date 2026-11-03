@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use common::{start_server, start_server_with_store, test_seed, wait_none_blocked, Client, Rng};
+use common::{Client, Rng, start_server, start_server_with_store, test_seed, wait_none_blocked};
 use micro_redis::resp::Frame;
 
 /// String ops and list ops use separate keys, so a SET never wipes a list
@@ -120,7 +120,9 @@ async fn random_client(addr: SocketAddr, db: usize, id: usize, ops: usize, mut r
                 match c.cmd(&args).await {
                     Frame::NullArray => {}
                     Frame::Array(items) => match items.as_slice() {
-                        [Frame::Bulk(k), Frame::Bulk(v)] if args.contains(&text(k)) => report.popped.push(text(v)),
+                        [Frame::Bulk(k), Frame::Bulk(v)] if args.contains(&text(k)) => {
+                            report.popped.push(text(v))
+                        }
                         _ => panic!("{args:?}: {items:?}"),
                     },
                     other => panic!("{args:?}: {other:?}"),
@@ -150,13 +152,16 @@ async fn drain(addr: SocketAddr, db: usize) -> Vec<String> {
 async fn mixed_workload(addr: SocketAddr, db: usize, clients: usize, ops: usize, seed: u64) {
     let tasks: Vec<_> = (0..clients)
         .map(|id| {
-            let rng = Rng::new(seed ^ ((db * 1000 + id) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let rng =
+                Rng::new(seed ^ ((db * 1000 + id) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
             tokio::spawn(random_client(addr, db, id, ops, rng))
         })
         .collect();
     let mut all = Report::default();
     for task in tasks {
-        let r = task.await.unwrap_or_else(|_| panic!("client panicked in db {db} (seed {seed})"));
+        let r = task
+            .await
+            .unwrap_or_else(|_| panic!("client panicked in db {db} (seed {seed})"));
         all.pushed.extend(r.pushed);
         all.popped.extend(r.popped);
         for (key, values) in r.set {
@@ -179,16 +184,30 @@ async fn mixed_workload(addr: SocketAddr, db: usize, clients: usize, ops: usize,
     let received_set: HashSet<&str> = counts.keys().copied().collect();
     let lost: Vec<_> = pushed.difference(&received_set).collect();
     let invented: Vec<_> = received_set.difference(&pushed).collect();
-    assert!(lost.is_empty(), "db {db}: lost {} elements, e.g. {:?} (seed {seed})", lost.len(), &lost[..lost.len().min(5)]);
-    assert!(invented.is_empty(), "db {db}: received never-pushed {invented:?} (seed {seed})");
-    assert!(!all.popped.is_empty(), "db {db}: the workload never popped anything");
+    assert!(
+        lost.is_empty(),
+        "db {db}: lost {} elements, e.g. {:?} (seed {seed})",
+        lost.len(),
+        &lost[..lost.len().min(5)]
+    );
+    assert!(
+        invented.is_empty(),
+        "db {db}: received never-pushed {invented:?} (seed {seed})"
+    );
+    assert!(
+        !all.popped.is_empty(),
+        "db {db}: the workload never popped anything"
+    );
 
     // Every GET saw nil or a value really written to that key.
     let no_values = HashSet::new();
     for (key, got) in &all.got {
         if let Some(v) = got {
             let written = all.set.get(key).unwrap_or(&no_values);
-            assert!(written.contains(v), "db {db}: GET {key} returned {v}, never SET there (seed {seed})");
+            assert!(
+                written.contains(v),
+                "db {db}: GET {key} returned {v}, never SET there (seed {seed})"
+            );
         }
     }
 }
@@ -206,9 +225,12 @@ async fn mixed_workload_one_database() {
 async fn mixed_workload_all_sixteen_databases_at_once() {
     let seed = test_seed("mixed_workload_all_sixteen_databases_at_once");
     let (addr, store) = start_server_with_store().await;
-    let tasks: Vec<_> = (0..16).map(|db| tokio::spawn(mixed_workload(addr, db, 4, 250, seed))).collect();
+    let tasks: Vec<_> = (0..16)
+        .map(|db| tokio::spawn(mixed_workload(addr, db, 4, 250, seed)))
+        .collect();
     for (db, task) in tasks.into_iter().enumerate() {
-        task.await.unwrap_or_else(|_| panic!("workload in db {db} failed (seed {seed})"));
+        task.await
+            .unwrap_or_else(|_| panic!("workload in db {db} failed (seed {seed})"));
     }
     wait_none_blocked(&store).await;
     store.check_invariants();
@@ -277,7 +299,10 @@ async fn waiter_churn() {
                 for i in 0..1000 {
                     tokio::time::sleep(Duration::from_micros(rng.below(1000))).await;
                     let v = format!("p{p}-{i}");
-                    assert!(matches!(c.cmd(&["RPUSH", "q", &v]).await, Frame::Integer(_)));
+                    assert!(matches!(
+                        c.cmd(&["RPUSH", "q", &v]).await,
+                        Frame::Integer(_)
+                    ));
                     pushed.push(v);
                 }
                 pushed
@@ -298,8 +323,15 @@ async fn waiter_churn() {
 
     pushed.sort();
     received.sort();
-    assert_eq!(received.len(), pushed.len(), "lost or duplicated elements (seed {seed})");
-    assert_eq!(received, pushed, "every value received exactly once (seed {seed})");
+    assert_eq!(
+        received.len(),
+        pushed.len(),
+        "lost or duplicated elements (seed {seed})"
+    );
+    assert_eq!(
+        received, pushed,
+        "every value received exactly once (seed {seed})"
+    );
     assert!(served > 0, "no consumer was ever served");
     wait_none_blocked(&store).await;
     store.check_invariants();

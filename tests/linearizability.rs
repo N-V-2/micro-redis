@@ -17,8 +17,8 @@ mod lincheck;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use common::{start_server, test_seed, Client, Rng};
-use lincheck::{check_history, check_key, Event, Op, WRONGTYPE};
+use common::{Client, Rng, start_server, test_seed};
+use lincheck::{Event, Op, WRONGTYPE, check_history, check_key};
 use micro_redis::resp::Frame;
 
 // ---------------------------------------------------------------------------
@@ -33,13 +33,23 @@ struct H {
 
 impl H {
     fn new() -> H {
-        H { base: Instant::now(), events: Vec::new() }
+        H {
+            base: Instant::now(),
+            events: Vec::new(),
+        }
     }
 
     fn op(mut self, client: usize, window: (u64, u64), op: Op, result: Frame) -> H {
         let at = |ms| self.base + Duration::from_millis(ms);
         let (invoke, ret) = (at(window.0), at(window.1));
-        self.events.push(Event { client, key: b"k".to_vec(), op, result, invoke, ret });
+        self.events.push(Event {
+            client,
+            key: b"k".to_vec(),
+            op,
+            result,
+            invoke,
+            ret,
+        });
         self
     }
 
@@ -52,10 +62,16 @@ fn set(v: &str) -> Op {
     Op::Set(v.into())
 }
 fn rpush(vs: &[&str]) -> Op {
-    Op::Push { left: false, values: vs.iter().map(|v| v.as_bytes().to_vec()).collect() }
+    Op::Push {
+        left: false,
+        values: vs.iter().map(|v| v.as_bytes().to_vec()).collect(),
+    }
 }
 fn lpush(vs: &[&str]) -> Op {
-    Op::Push { left: true, values: vs.iter().map(|v| v.as_bytes().to_vec()).collect() }
+    Op::Push {
+        left: true,
+        values: vs.iter().map(|v| v.as_bytes().to_vec()).collect(),
+    }
 }
 const BLPOP: Op = Op::Pop { left: true };
 const BRPOP: Op = Op::Pop { left: false };
@@ -68,7 +84,9 @@ fn int(n: i64) -> Frame {
 
 #[test]
 fn rejects_stale_read_after_completed_set() {
-    let h = H::new().op(1, (0, 1), set("1"), Frame::ok()).op(2, (2, 3), Op::Get, Frame::NullBulk);
+    let h = H::new()
+        .op(1, (0, 1), set("1"), Frame::ok())
+        .op(2, (2, 3), Op::Get, Frame::NullBulk);
     assert!(!h.linearizable());
 }
 
@@ -93,31 +111,41 @@ fn rejects_one_element_delivered_twice() {
 #[test]
 fn rejects_a_lost_element() {
     // v was pushed and nobody popped it, yet a later BLPOP times out.
-    let h = H::new().op(1, (0, 1), rpush(&["v"]), int(1)).op(2, (2, 3), BLPOP, Frame::NullArray);
+    let h = H::new()
+        .op(1, (0, 1), rpush(&["v"]), int(1))
+        .op(2, (2, 3), BLPOP, Frame::NullArray);
     assert!(!h.linearizable());
 }
 
 #[test]
 fn rejects_wrong_push_lengths() {
-    let h = H::new().op(1, (0, 1), rpush(&["a"]), int(1)).op(2, (2, 3), rpush(&["b"]), int(1));
+    let h = H::new()
+        .op(1, (0, 1), rpush(&["a"]), int(1))
+        .op(2, (2, 3), rpush(&["b"]), int(1));
     assert!(!h.linearizable());
 }
 
 #[test]
 fn rejects_popping_before_the_push_started() {
-    let h = H::new().op(1, (0, 1), BLPOP, popped("v")).op(2, (2, 3), rpush(&["v"]), int(1));
+    let h = H::new()
+        .op(1, (0, 1), BLPOP, popped("v"))
+        .op(2, (2, 3), rpush(&["v"]), int(1));
     assert!(!h.linearizable());
 }
 
 #[test]
 fn rejects_popping_the_wrong_end() {
-    let h = H::new().op(1, (0, 1), rpush(&["a", "b"]), int(2)).op(2, (2, 3), BLPOP, popped("b"));
+    let h = H::new()
+        .op(1, (0, 1), rpush(&["a", "b"]), int(2))
+        .op(2, (2, 3), BLPOP, popped("b"));
     assert!(!h.linearizable());
 }
 
 #[test]
 fn rejects_missing_wrongtype() {
-    let h = H::new().op(1, (0, 1), set("s"), Frame::ok()).op(2, (2, 3), rpush(&["x"]), int(1));
+    let h = H::new()
+        .op(1, (0, 1), set("s"), Frame::ok())
+        .op(2, (2, 3), rpush(&["x"]), int(1));
     assert!(!h.linearizable());
 }
 
@@ -132,7 +160,9 @@ fn accepts_reads_on_either_side_of_an_overlapping_write() {
 
 #[test]
 fn accepts_a_blocked_pop_served_by_a_later_push() {
-    let h = H::new().op(1, (0, 10), BLPOP, popped("v")).op(2, (5, 6), rpush(&["v"]), int(1));
+    let h = H::new()
+        .op(1, (0, 10), BLPOP, popped("v"))
+        .op(2, (5, 6), rpush(&["v"]), int(1));
     assert!(h.linearizable());
 }
 
@@ -148,7 +178,7 @@ fn accepts_concurrent_pushes_in_either_order() {
 
 #[test]
 fn accepts_push_then_two_waiters_served_in_one_step() {
-    // The Day 3 scenario: A and B blocked, C pushes a b c.
+    // The README's timeline: A and B blocked, C pushes a b c.
     let h = H::new()
         .op(1, (0, 20), BLPOP, popped("a"))
         .op(2, (1, 20), BLPOP, popped("b"))
@@ -201,7 +231,13 @@ fn check_history_splits_by_key() {
 // ---------------------------------------------------------------------------
 
 /// One client doing `ops` random single-key operations, recording each.
-async fn record_client(addr: SocketAddr, client: usize, keys: usize, ops: usize, mut rng: Rng) -> Vec<Event> {
+async fn record_client(
+    addr: SocketAddr,
+    client: usize,
+    keys: usize,
+    ops: usize,
+    mut rng: Rng,
+) -> Vec<Event> {
     let mut c = Client::connect(addr).await;
     let mut events = Vec::new();
     for seq in 0..ops {
@@ -210,28 +246,60 @@ async fn record_client(addr: SocketAddr, client: usize, keys: usize, ops: usize,
         let value = format!("c{client}-{seq}");
         // Key k0 never gets SET, so it stays a list key; the others mix
         // strings and lists (and so exercise WRONGTYPE).
-        let roll = if k == 0 { rng.range(15, 99) } else { rng.below(100) };
+        let roll = if k == 0 {
+            rng.range(15, 99)
+        } else {
+            rng.below(100)
+        };
         let (op, args): (Op, Vec<String>) = match roll {
-            0..=9 => (Op::Set(value.clone().into_bytes()), vec!["SET".into(), key.clone(), value]),
+            0..=9 => (
+                Op::Set(value.clone().into_bytes()),
+                vec!["SET".into(), key.clone(), value],
+            ),
             10..=24 => (Op::Get, vec!["GET".into(), key.clone()]),
             25..=34 => (Op::Exists, vec!["EXISTS".into(), key.clone()]),
             35..=64 => {
                 let left = rng.chance(35);
-                let values: Vec<String> = (0..rng.range(1, 2)).map(|i| format!("{value}.{i}")).collect();
-                let mut args = vec![if left { "LPUSH" } else { "RPUSH" }.to_string(), key.clone()];
+                let values: Vec<String> = (0..rng.range(1, 2))
+                    .map(|i| format!("{value}.{i}"))
+                    .collect();
+                let mut args = vec![
+                    if left { "LPUSH" } else { "RPUSH" }.to_string(),
+                    key.clone(),
+                ];
                 args.extend(values.iter().cloned());
-                (Op::Push { left, values: values.into_iter().map(String::into_bytes).collect() }, args)
+                (
+                    Op::Push {
+                        left,
+                        values: values.into_iter().map(String::into_bytes).collect(),
+                    },
+                    args,
+                )
             }
             _ => {
                 let left = rng.chance(50);
                 let timeout = format!("0.{:03}", rng.range(1, 20));
-                (Op::Pop { left }, vec![if left { "BLPOP" } else { "BRPOP" }.to_string(), key.clone(), timeout])
+                (
+                    Op::Pop { left },
+                    vec![
+                        if left { "BLPOP" } else { "BRPOP" }.to_string(),
+                        key.clone(),
+                        timeout,
+                    ],
+                )
             }
         };
         let invoke = Instant::now();
         let result = c.cmd(&args).await;
         let ret = Instant::now();
-        events.push(Event { client, key: key.into_bytes(), op, result, invoke, ret });
+        events.push(Event {
+            client,
+            key: key.into_bytes(),
+            op,
+            result,
+            invoke,
+            ret,
+        });
     }
     events
 }
@@ -245,7 +313,15 @@ async fn record_history(seed: u64) -> Vec<Event> {
     let ops = (keys * 28) / clients;
     let addr = start_server().await;
     let tasks: Vec<_> = (0..clients)
-        .map(|c| tokio::spawn(record_client(addr, c, keys, ops, Rng::new(seed ^ (c as u64 + 1) << 32))))
+        .map(|c| {
+            tokio::spawn(record_client(
+                addr,
+                c,
+                keys,
+                ops,
+                Rng::new(seed ^ (c as u64 + 1) << 32),
+            ))
+        })
         .collect();
     let mut events = Vec::new();
     for t in tasks {
@@ -268,13 +344,22 @@ async fn record_final_reads(addr: SocketAddr, keys: usize, client: usize) -> Vec
             let invoke = Instant::now();
             let result = c.cmd(args).await;
             let ret = Instant::now();
-            events.push(Event { client, key: key.clone().into_bytes(), op, result: result.clone(), invoke, ret });
+            events.push(Event {
+                client,
+                key: key.clone().into_bytes(),
+                op,
+                result: result.clone(),
+                invoke,
+                ret,
+            });
             result
         };
         record(Op::Exists, &["EXISTS", &key]).await;
         record(Op::Get, &["GET", &key]).await;
         // Pop until nil (or WRONGTYPE, if the key ended up a string).
-        while let Frame::Array(_) = record(Op::Pop { left: true }, &["BLPOP", &key, "0.001"]).await {}
+        while let Frame::Array(_) = record(Op::Pop { left: true }, &["BLPOP", &key, "0.001"]).await
+        {
+        }
     }
     events
 }
@@ -303,7 +388,9 @@ async fn random_histories_are_linearizable() {
             concurrent_pairs += overlapping_pairs(&events);
         }
     }
-    eprintln!("checked {HISTORIES} histories, {checked_ops} operations, {concurrent_pairs} overlapping pairs");
+    eprintln!(
+        "checked {HISTORIES} histories, {checked_ops} operations, {concurrent_pairs} overlapping pairs"
+    );
     // The histories really were concurrent, or the check would be trivial.
     assert!(concurrent_pairs > HISTORIES as usize * 10);
 }
@@ -338,17 +425,37 @@ async fn record_race_history(seed: u64) -> Vec<Event> {
                     let (op, args) = if rng.chance(65) {
                         let left = rng.chance(50);
                         let timeout = format!("0.00{}", rng.range(1, 3));
-                        (Op::Pop { left }, vec![if left { "BLPOP" } else { "BRPOP" }.to_string(), "k0".into(), timeout])
+                        (
+                            Op::Pop { left },
+                            vec![
+                                if left { "BLPOP" } else { "BRPOP" }.to_string(),
+                                "k0".into(),
+                                timeout,
+                            ],
+                        )
                     } else {
                         // Aim the push at the moment other clients' timers fire.
                         tokio::time::sleep(Duration::from_micros(rng.range(500, 3000))).await;
                         let value = format!("c{client}-{seq}");
-                        (Op::Push { left: false, values: vec![value.clone().into_bytes()] }, vec!["RPUSH".into(), "k0".into(), value])
+                        (
+                            Op::Push {
+                                left: false,
+                                values: vec![value.clone().into_bytes()],
+                            },
+                            vec!["RPUSH".into(), "k0".into(), value],
+                        )
                     };
                     let invoke = Instant::now();
                     let result = c.cmd(&args).await;
                     let ret = Instant::now();
-                    events.push(Event { client, key: b"k0".to_vec(), op, result, invoke, ret });
+                    events.push(Event {
+                        client,
+                        key: b"k0".to_vec(),
+                        op,
+                        result,
+                        invoke,
+                        ret,
+                    });
                 }
                 events
             })
@@ -371,7 +478,10 @@ async fn race_heavy_histories_are_linearizable() {
         let tasks: Vec<_> = (batch..batch + PARALLEL)
             .map(|h| {
                 let history_seed = seed.wrapping_add(h);
-                (history_seed, tokio::spawn(record_race_history(history_seed)))
+                (
+                    history_seed,
+                    tokio::spawn(record_race_history(history_seed)),
+                )
             })
             .collect();
         for (history_seed, task) in tasks {

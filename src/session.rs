@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 use crate::db::{BPop, End, Served, Store, WaiterId, WrongType};
-use crate::resp::{parse_int, Frame};
+use crate::resp::{Frame, parse_int};
 
 /// Most keys one BLPOP/BRPOP may wait on (course rule; Redis has no limit).
 pub const MAX_BLOCKING_KEYS: usize = 5;
@@ -32,7 +32,16 @@ pub enum Outcome {
     /// The client is registered as waiter `id` in database `db`. Wait (with
     /// no lock held) until a push sends an element through `rx`, or until
     /// `deadline` (`None` = forever), then reply.
-    Block { db: usize, id: WaiterId, rx: oneshot::Receiver<Served>, deadline: Option<Instant> },
+    Block {
+        /// The database the client is blocked in.
+        db: usize,
+        /// Its waiter id in that database, for `Db::cancel`.
+        id: WaiterId,
+        /// Where a push will send the `(key, element)`.
+        rx: oneshot::Receiver<Served>,
+        /// When to give up and reply nil (`None` = never).
+        deadline: Option<Instant>,
+    },
 }
 
 impl From<Frame> for Outcome {
@@ -44,6 +53,8 @@ impl From<Frame> for Outcome {
 /// Number of independent databases (namespaces), numbered `0..NUM_DBS`.
 pub const NUM_DBS: usize = 16;
 
+/// One client connection's state: its database and whether SELECT is
+/// still allowed.
 #[derive(Debug)]
 pub struct Session {
     db: usize,
@@ -59,7 +70,10 @@ impl Default for Session {
 impl Session {
     /// A fresh connection: database 0, SELECT still allowed.
     pub fn new() -> Self {
-        Session { db: 0, select_allowed: true }
+        Session {
+            db: 0,
+            select_allowed: true,
+        }
     }
 
     /// The database this client works in.
@@ -168,7 +182,10 @@ impl Session {
         // args = [name, key.., timeout] with len >= 3: keys are 1..len-1.
         let (keys, timeout) = args[1..].split_at(args.len() - 2);
         if keys.len() > MAX_BLOCKING_KEYS {
-            return Frame::error(format!("ERR too many keys for '{name}' command (at most {MAX_BLOCKING_KEYS})")).into();
+            return Frame::error(format!(
+                "ERR too many keys for '{name}' command (at most {MAX_BLOCKING_KEYS})"
+            ))
+            .into();
         }
         let deadline = match parse_timeout(&timeout[0]) {
             Ok(deadline) => deadline,
@@ -180,7 +197,12 @@ impl Session {
         match result {
             BPop::Popped(key, value) => key_value(key, value).into(),
             BPop::WrongType => wrong_type().into(),
-            BPop::Blocked(id, rx) => Outcome::Block { db: self.db, id, rx, deadline },
+            BPop::Blocked(id, rx) => Outcome::Block {
+                db: self.db,
+                id,
+                rx,
+                deadline,
+            },
         }
     }
 
@@ -215,10 +237,14 @@ fn ping(args: &[Vec<u8>]) -> Frame {
     }
 }
 
+/// `ERR wrong number of arguments for '<command>' command`.
 pub fn wrong_arity(command: &str) -> Frame {
-    Frame::error(format!("ERR wrong number of arguments for '{command}' command"))
+    Frame::error(format!(
+        "ERR wrong number of arguments for '{command}' command"
+    ))
 }
 
+/// The `WRONGTYPE` error, worded as in Redis.
 pub fn wrong_type() -> Frame {
     Frame::error("WRONGTYPE Operation against a key holding the wrong kind of value")
 }
@@ -248,7 +274,8 @@ fn parse_timeout(raw: &[u8]) -> Result<Option<Instant>, Frame> {
     if secs == 0.0 {
         return Ok(None); // also -0.0
     }
-    let duration = Duration::try_from_secs_f64(secs).map_err(|_| Frame::error(TIMEOUT_NOT_FLOAT))?;
+    let duration =
+        Duration::try_from_secs_f64(secs).map_err(|_| Frame::error(TIMEOUT_NOT_FLOAT))?;
     // So far in the future that it can't be represented: same as forever.
     Ok(Instant::now().checked_add(duration))
 }
@@ -308,7 +335,10 @@ mod tests {
         assert_eq!(run(&mut s, &["PING"]), Frame::Simple("PONG".into()));
         assert_eq!(run(&mut s, &["ping", "hi"]), Frame::bulk("hi"));
         assert_eq!(run(&mut s, &["PiNg", ""]), Frame::bulk(""));
-        assert!(is_err(&run(&mut s, &["PING", "a", "b"]), "ERR wrong number of arguments for 'ping'"));
+        assert!(is_err(
+            &run(&mut s, &["PING", "a", "b"]),
+            "ERR wrong number of arguments for 'ping'"
+        ));
     }
 
     #[test]
@@ -328,7 +358,10 @@ mod tests {
     fn select_only_once() {
         let mut s = Session::new();
         assert_eq!(run(&mut s, &["select", "3"]), Frame::ok());
-        assert!(is_err(&run(&mut s, &["SELECT", "4"]), "ERR SELECT is only allowed"));
+        assert!(is_err(
+            &run(&mut s, &["SELECT", "4"]),
+            "ERR SELECT is only allowed"
+        ));
         assert_eq!(s.db(), 3);
     }
 
@@ -338,10 +371,22 @@ mod tests {
         run(&mut s, &["PING"]);
         run(&mut s, &["COMMAND", "DOCS"]);
         assert!(is_err(&run(&mut s, &["SELECT"]), "ERR wrong number"));
-        assert!(is_err(&run(&mut s, &["SELECT", "abc"]), "ERR value is not an integer"));
-        assert!(is_err(&run(&mut s, &["SELECT", "16"]), "ERR DB index is out of range"));
-        assert!(is_err(&run(&mut s, &["SELECT", "-1"]), "ERR DB index is out of range"));
-        assert!(is_err(&run(&mut s, &["SELECT", "1.5"]), "ERR value is not an integer"));
+        assert!(is_err(
+            &run(&mut s, &["SELECT", "abc"]),
+            "ERR value is not an integer"
+        ));
+        assert!(is_err(
+            &run(&mut s, &["SELECT", "16"]),
+            "ERR DB index is out of range"
+        ));
+        assert!(is_err(
+            &run(&mut s, &["SELECT", "-1"]),
+            "ERR DB index is out of range"
+        ));
+        assert!(is_err(
+            &run(&mut s, &["SELECT", "1.5"]),
+            "ERR value is not an integer"
+        ));
         assert_eq!(s.db(), 0);
         assert_eq!(run(&mut s, &["SELECT", "2"]), Frame::ok());
         assert_eq!(s.db(), 2);
@@ -351,7 +396,10 @@ mod tests {
     fn database_command_closes_window() {
         let mut s = Session::new();
         s.close_select_window(); // what GET/SET/... do
-        assert!(is_err(&run(&mut s, &["SELECT", "1"]), "ERR SELECT is only allowed"));
+        assert!(is_err(
+            &run(&mut s, &["SELECT", "1"]),
+            "ERR SELECT is only allowed"
+        ));
         assert_eq!(s.db(), 0);
     }
 
@@ -360,8 +408,14 @@ mod tests {
         let store = Store::new();
         let mut s = Session::new();
         let mut run = |words: &[&str]| run_in(&mut s, &store, words);
-        assert!(is_err(&run(&["BLPOP"]), "ERR wrong number of arguments for 'blpop' command"));
-        assert!(is_err(&run(&["BRPOP", "a"]), "ERR wrong number of arguments for 'brpop' command"));
+        assert!(is_err(
+            &run(&["BLPOP"]),
+            "ERR wrong number of arguments for 'blpop' command"
+        ));
+        assert!(is_err(
+            &run(&["BRPOP", "a"]),
+            "ERR wrong number of arguments for 'brpop' command"
+        ));
         assert_eq!(
             run(&["BLPOP", "1", "2", "3", "4", "5", "6", "0"]),
             Frame::error("ERR too many keys for 'blpop' command (at most 5)")
@@ -371,20 +425,43 @@ mod tests {
             Frame::error("ERR too many keys for 'brpop' command (at most 5)"),
             "key count is checked before the timeout"
         );
-        assert_eq!(run(&["BLPOP", "a", "-1"]), Frame::error("ERR timeout is negative"));
-        assert_eq!(run(&["BLPOP", "a", "-0.001"]), Frame::error("ERR timeout is negative"));
-        for bad in ["abc", "nan", "NaN", "inf", "-inf", "infinity", "1e400", "1e999999", " 1", "1 ", "", "0x10", "1e300"] {
-            assert_eq!(run(&["BLPOP", "a", bad]), Frame::error(TIMEOUT_NOT_FLOAT), "timeout {bad:?}");
+        assert_eq!(
+            run(&["BLPOP", "a", "-1"]),
+            Frame::error("ERR timeout is negative")
+        );
+        assert_eq!(
+            run(&["BLPOP", "a", "-0.001"]),
+            Frame::error("ERR timeout is negative")
+        );
+        for bad in [
+            "abc", "nan", "NaN", "inf", "-inf", "infinity", "1e400", "1e999999", " 1", "1 ", "",
+            "0x10", "1e300",
+        ] {
+            assert_eq!(
+                run(&["BLPOP", "a", bad]),
+                Frame::error(TIMEOUT_NOT_FLOAT),
+                "timeout {bad:?}"
+            );
         }
     }
 
     #[test]
     fn timeout_is_parsed_before_keys_are_looked_at() {
         let store = Store::new();
-        store.lock(0).push(b"a", &[b"x".to_vec()], End::Right).unwrap();
+        store
+            .lock(0)
+            .push(b"a", &[b"x".to_vec()], End::Right)
+            .unwrap();
         let mut s = Session::new();
-        assert_eq!(run_in(&mut s, &store, &["BLPOP", "a", "abc"]), Frame::error(TIMEOUT_NOT_FLOAT));
-        assert_eq!(store.lock(0).exists(&[b"a".to_vec()]), 1, "nothing was popped");
+        assert_eq!(
+            run_in(&mut s, &store, &["BLPOP", "a", "abc"]),
+            Frame::error(TIMEOUT_NOT_FLOAT)
+        );
+        assert_eq!(
+            store.lock(0).exists(&[b"a".to_vec()]),
+            1,
+            "nothing was popped"
+        );
     }
 
     #[test]
@@ -393,12 +470,20 @@ mod tests {
         assert_eq!(parse_timeout(b"0.0"), Ok(None));
         assert_eq!(parse_timeout(b"-0"), Ok(None));
         for ok in ["1e-1", ".05", "0.05", "1", "2.5", "+3", "1e-300"] {
-            assert!(matches!(parse_timeout(ok.as_bytes()), Ok(Some(_))), "timeout {ok:?}");
+            assert!(
+                matches!(parse_timeout(ok.as_bytes()), Ok(Some(_))),
+                "timeout {ok:?}"
+            );
         }
         let before = Instant::now();
-        let Ok(Some(deadline)) = parse_timeout(b"1.5") else { panic!() };
+        let Ok(Some(deadline)) = parse_timeout(b"1.5") else {
+            panic!()
+        };
         let wait = deadline - before;
-        assert!(wait >= Duration::from_millis(1500) && wait < Duration::from_millis(1600), "{wait:?}");
+        assert!(
+            wait >= Duration::from_millis(1500) && wait < Duration::from_millis(1600),
+            "{wait:?}"
+        );
         // Huge but representable as a Duration: either a far deadline or forever.
         assert!(parse_timeout(b"1e15").is_ok());
     }
@@ -406,13 +491,26 @@ mod tests {
     #[test]
     fn bpop_pops_or_blocks() {
         let store = Store::new();
-        store.lock(3).push(b"q", &[b"a".to_vec(), b"b".to_vec()], End::Right).unwrap();
+        store
+            .lock(3)
+            .push(b"q", &[b"a".to_vec(), b"b".to_vec()], End::Right)
+            .unwrap();
         let mut s = Session::new();
         assert_eq!(run_in(&mut s, &store, &["SELECT", "3"]), Frame::ok());
-        assert_eq!(run_in(&mut s, &store, &["BRPOP", "q", "0"]), key_value(b"q".to_vec(), b"b".to_vec()));
-        assert_eq!(run_in(&mut s, &store, &["blpop", "q", "0"]), key_value(b"q".to_vec(), b"a".to_vec()));
+        assert_eq!(
+            run_in(&mut s, &store, &["BRPOP", "q", "0"]),
+            key_value(b"q".to_vec(), b"b".to_vec())
+        );
+        assert_eq!(
+            run_in(&mut s, &store, &["blpop", "q", "0"]),
+            key_value(b"q".to_vec(), b"a".to_vec())
+        );
         match outcome(&mut s, &store, &["BLPOP", "q", "0"]) {
-            Outcome::Block { db: 3, deadline: None, .. } => {}
+            Outcome::Block {
+                db: 3,
+                deadline: None,
+                ..
+            } => {}
             other => panic!("expected to block forever in db 3, got {other:?}"),
         }
         assert_eq!(store.lock(3).blocked_count(), 1);
@@ -421,7 +519,9 @@ mod tests {
 
     #[test]
     fn every_data_command_closes_window_even_on_bad_arity() {
-        for name in ["GET", "SET", "EXISTS", "LPUSH", "RPUSH", "BLPOP", "BRPOP", "get"] {
+        for name in [
+            "GET", "SET", "EXISTS", "LPUSH", "RPUSH", "BLPOP", "BRPOP", "get",
+        ] {
             let mut s = Session::new();
             assert!(is_err(&run(&mut s, &[name]), "ERR wrong number"), "{name}");
             assert!(!s.select_allowed(), "{name} left the SELECT window open");
@@ -444,13 +544,31 @@ mod tests {
     fn data_command_replies() {
         let store = Store::new();
         let mut s = Session::new();
-        assert_eq!(run_in(&mut s, &store, &["RPUSH", "L", "a", "b", "c"]), Frame::Integer(3));
-        assert_eq!(run_in(&mut s, &store, &["lpush", "L", "x", "y"]), Frame::Integer(5));
+        assert_eq!(
+            run_in(&mut s, &store, &["RPUSH", "L", "a", "b", "c"]),
+            Frame::Integer(3)
+        );
+        assert_eq!(
+            run_in(&mut s, &store, &["lpush", "L", "x", "y"]),
+            Frame::Integer(5)
+        );
         assert_eq!(run_in(&mut s, &store, &["GET", "L"]), wrong_type());
-        assert_eq!(run_in(&mut s, &store, &["EXISTS", "L", "L", "nope"]), Frame::Integer(2));
-        assert_eq!(run_in(&mut s, &store, &["SET", "k", "v", "EX"]), Frame::error("ERR syntax error"));
-        assert!(is_err(&run_in(&mut s, &store, &["SET", "k"]), "ERR wrong number of arguments for 'set'"));
-        assert!(is_err(&run_in(&mut s, &store, &["LPUSH", "k"]), "ERR wrong number of arguments for 'lpush'"));
+        assert_eq!(
+            run_in(&mut s, &store, &["EXISTS", "L", "L", "nope"]),
+            Frame::Integer(2)
+        );
+        assert_eq!(
+            run_in(&mut s, &store, &["SET", "k", "v", "EX"]),
+            Frame::error("ERR syntax error")
+        );
+        assert!(is_err(
+            &run_in(&mut s, &store, &["SET", "k"]),
+            "ERR wrong number of arguments for 'set'"
+        ));
+        assert!(is_err(
+            &run_in(&mut s, &store, &["LPUSH", "k"]),
+            "ERR wrong number of arguments for 'lpush'"
+        ));
     }
 
     #[test]

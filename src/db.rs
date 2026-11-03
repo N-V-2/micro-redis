@@ -29,6 +29,7 @@ use crate::session::NUM_DBS;
 /// What a key holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
+    /// A string (set with SET).
     Str(Vec<u8>),
     /// Never stored empty: a list that would become empty is deleted instead.
     List(VecDeque<Vec<u8>>),
@@ -41,7 +42,9 @@ pub struct WrongType;
 /// Which end of a list to push to or pop from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
+    /// The head: LPUSH, BLPOP.
     Left,
+    /// The tail: RPUSH, BRPOP.
     Right,
 }
 
@@ -104,7 +107,10 @@ impl Db {
     /// `EXISTS`: how many of `keys` exist, counting duplicates. Reads every
     /// key under the caller's single lock, so it is one atomic snapshot.
     pub fn exists(&self, keys: &[Vec<u8>]) -> i64 {
-        let count = keys.iter().filter(|k| self.data.contains_key(k.as_slice())).count();
+        let count = keys
+            .iter()
+            .filter(|k| self.data.contains_key(k.as_slice()))
+            .count();
         i64::try_from(count).unwrap_or(i64::MAX)
     }
 
@@ -139,11 +145,17 @@ impl Db {
             if list.is_empty() {
                 break;
             }
-            let Some(id) = self.waiting_on.get_mut(key).and_then(VecDeque::pop_front) else { break };
-            let Some(waiter) = self.waiters.remove(&id) else { continue };
+            let Some(id) = self.waiting_on.get_mut(key).and_then(VecDeque::pop_front) else {
+                break;
+            };
+            let Some(waiter) = self.waiters.remove(&id) else {
+                continue;
+            };
             // Served via this key: stop waiting on all the others too.
             unregister(&mut self.waiting_on, id, &waiter.keys);
-            let Some(value) = pop_end(list, waiter.end) else { break };
+            let Some(value) = pop_end(list, waiter.end) else {
+                break;
+            };
             if let Err((_, value)) = waiter.tx.send((key.to_vec(), value)) {
                 // The client's task is gone without cancelling. Undo the pop
                 // (same critical section, so nobody saw it) and try the next.
@@ -163,7 +175,9 @@ impl Db {
                 None => {}
                 Some(Value::Str(_)) => return BPop::WrongType,
                 Some(Value::List(list)) => {
-                    let Some(value) = pop_end(list, end) else { continue };
+                    let Some(value) = pop_end(list, end) else {
+                        continue;
+                    };
                     if list.is_empty() {
                         self.data.remove(key.as_slice());
                     }
@@ -183,9 +197,19 @@ impl Db {
             }
         }
         for key in &distinct {
-            self.waiting_on.entry(key.clone()).or_default().push_back(id);
+            self.waiting_on
+                .entry(key.clone())
+                .or_default()
+                .push_back(id);
         }
-        self.waiters.insert(id, Waiter { keys: distinct, end, tx });
+        self.waiters.insert(
+            id,
+            Waiter {
+                keys: distinct,
+                end,
+                tx,
+            },
+        );
         BPop::Blocked(id, rx)
     }
 
@@ -220,7 +244,10 @@ impl Db {
     #[track_caller]
     pub fn check_invariants(&self) {
         for value in self.data.values() {
-            assert!(!matches!(value, Value::List(l) if l.is_empty()), "empty list stored");
+            assert!(
+                !matches!(value, Value::List(l) if l.is_empty()),
+                "empty list stored"
+            );
         }
         for (key, queue) in &self.waiting_on {
             assert!(!queue.is_empty(), "empty queue left for {key:?}");
@@ -229,13 +256,22 @@ impl Db {
                 "clients blocked on {key:?}, which holds a non-empty list"
             );
             for id in queue {
-                let waiter = self.waiters.get(id).unwrap_or_else(|| panic!("queued id {id} is not a waiter"));
-                assert!(waiter.keys.contains(key), "waiter {id} queued on {key:?} it does not wait on");
+                let waiter = self
+                    .waiters
+                    .get(id)
+                    .unwrap_or_else(|| panic!("queued id {id} is not a waiter"));
+                assert!(
+                    waiter.keys.contains(key),
+                    "waiter {id} queued on {key:?} it does not wait on"
+                );
             }
         }
         for (id, waiter) in &self.waiters {
             for key in &waiter.keys {
-                let queued = self.waiting_on.get(key).is_some_and(|q| q.iter().filter(|&&w| w == *id).count() == 1);
+                let queued = self
+                    .waiting_on
+                    .get(key)
+                    .is_some_and(|q| q.iter().filter(|&&w| w == *id).count() == 1);
                 assert!(queued, "waiter {id} is not queued exactly once on {key:?}");
             }
         }
@@ -265,7 +301,11 @@ fn pop_end(list: &mut VecDeque<Vec<u8>>, end: End) -> Option<Vec<u8>> {
 }
 
 /// Remove waiter `id` from the queue of each of `keys`, dropping empty queues.
-fn unregister(waiting_on: &mut HashMap<Vec<u8>, VecDeque<WaiterId>>, id: WaiterId, keys: &[Vec<u8>]) {
+fn unregister(
+    waiting_on: &mut HashMap<Vec<u8>, VecDeque<WaiterId>>,
+    id: WaiterId,
+    keys: &[Vec<u8>],
+) {
     for key in keys {
         if let Some(queue) = waiting_on.get_mut(key) {
             queue.retain(|&w| w != id);
@@ -294,9 +334,12 @@ impl Default for Store {
 impl Store {
     /// `NUM_DBS` empty databases.
     pub fn new() -> Self {
-        Store { dbs: (0..NUM_DBS).map(|_| Mutex::new(Db::default())).collect() }
+        Store {
+            dbs: (0..NUM_DBS).map(|_| Mutex::new(Db::default())).collect(),
+        }
     }
 
+    /// How many databases there are (always [`NUM_DBS`]).
     pub fn num_dbs(&self) -> usize {
         self.dbs.len()
     }
@@ -313,7 +356,9 @@ impl Store {
     /// Total number of blocked clients across all databases. For tests.
     #[doc(hidden)]
     pub fn total_blocked(&self) -> usize {
-        (0..self.dbs.len()).map(|index| self.lock(index).blocked_count()).sum()
+        (0..self.dbs.len())
+            .map(|index| self.lock(index).blocked_count())
+            .sum()
     }
 
     /// Lock database `index`. Keep the guard only for a few synchronous
@@ -347,7 +392,9 @@ mod tests {
     }
 
     fn contents(db: &Db, key: &str) -> Vec<Vec<u8>> {
-        db.list(key.as_bytes()).map(|l| l.iter().cloned().collect()).unwrap_or_default()
+        db.list(key.as_bytes())
+            .map(|l| l.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Register a BLPOP/BRPOP that must block.
@@ -370,7 +417,7 @@ mod tests {
         db.check_invariants();
     }
 
-    // --- Day 2: plain data ------------------------------------------------
+    // --- Strings and lists -----------------------------------------------
 
     #[test]
     fn get_set_round_trip() {
@@ -455,7 +502,7 @@ mod tests {
         assert_eq!(store.lock(15).get(b"k"), Ok(Some(b("fifteen"))));
     }
 
-    // --- Day 3: blocking pops ---------------------------------------------
+    // --- Blocking pops ---------------------------------------------------
 
     #[test]
     fn bpop_pops_from_the_right_end_and_deletes_emptied_key() {
@@ -473,8 +520,14 @@ mod tests {
         let mut db = Db::default();
         db.push(b"a", &bs(&["x"]), End::Right).unwrap();
         db.push(b"b", &bs(&["y"]), End::Right).unwrap();
-        assert_eq!(popped(db.bpop(&bs(&["missing", "b", "a"]), End::Left)), served("b", "y"));
-        assert_eq!(popped(db.bpop(&bs(&["missing", "b", "a"]), End::Left)), served("a", "x"));
+        assert_eq!(
+            popped(db.bpop(&bs(&["missing", "b", "a"]), End::Left)),
+            served("b", "y")
+        );
+        assert_eq!(
+            popped(db.bpop(&bs(&["missing", "b", "a"]), End::Left)),
+            served("a", "x")
+        );
         assert_eq!(db.blocked_count(), 0);
         check(&db);
     }
@@ -484,9 +537,18 @@ mod tests {
         let mut db = Db::default();
         db.set(b("s"), b("str"));
         db.push(b"l", &bs(&["x", "y"]), End::Right).unwrap();
-        assert!(matches!(db.bpop(&bs(&["s", "l"]), End::Left), BPop::WrongType));
-        assert!(matches!(db.bpop(&bs(&["missing", "s"]), End::Left), BPop::WrongType));
-        assert_eq!(popped(db.bpop(&bs(&["l", "s"]), End::Left)), served("l", "x"));
+        assert!(matches!(
+            db.bpop(&bs(&["s", "l"]), End::Left),
+            BPop::WrongType
+        ));
+        assert!(matches!(
+            db.bpop(&bs(&["missing", "s"]), End::Left),
+            BPop::WrongType
+        ));
+        assert_eq!(
+            popped(db.bpop(&bs(&["l", "s"]), End::Left)),
+            served("l", "x")
+        );
         assert_eq!(db.blocked_count(), 0);
         check(&db);
     }
@@ -497,7 +559,11 @@ mod tests {
         let (_id, mut rx) = block(&mut db, &["a", "b", "a"], End::Left);
         assert_eq!(db.blocked_count(), 1);
         assert!(rx.try_recv().is_err());
-        assert_eq!(db.waiters.values().next().unwrap().keys, bs(&["a", "b"]), "keys are deduplicated");
+        assert_eq!(
+            db.waiters.values().next().unwrap().keys,
+            bs(&["a", "b"]),
+            "keys are deduplicated"
+        );
         check(&db);
     }
 
@@ -556,14 +622,20 @@ mod tests {
         assert!(db.waiting_on.is_empty());
         assert_eq!(db.exists(&bs(&["k1", "k2"])), 0);
         db.push(b"k1", &bs(&["w"]), End::Right).unwrap();
-        assert_eq!(contents(&db, "k1"), bs(&["w"]), "nobody waits on k1 any more");
+        assert_eq!(
+            contents(&db, "k1"),
+            bs(&["w"]),
+            "nobody waits on k1 any more"
+        );
         check(&db);
     }
 
     #[test]
     fn fifo_across_single_pushes() {
         let mut db = Db::default();
-        let mut rxs: Vec<_> = (0..3).map(|_| block(&mut db, &["q"], End::Left).1).collect();
+        let mut rxs: Vec<_> = (0..3)
+            .map(|_| block(&mut db, &["q"], End::Left).1)
+            .collect();
         for v in ["x", "y", "z"] {
             db.push(b"q", &bs(&[v]), End::Right).unwrap();
             check(&db);
@@ -594,7 +666,11 @@ mod tests {
         assert!(!db.cancel(id));
         check(&db);
         db.push(b"q", &bs(&["v"]), End::Right).unwrap();
-        assert_eq!(contents(&db, "q"), bs(&["v"]), "a cancelled waiter takes nothing");
+        assert_eq!(
+            contents(&db, "q"),
+            bs(&["v"]),
+            "a cancelled waiter takes nothing"
+        );
 
         let mut db = Db::default();
         let (id, mut rx) = block(&mut db, &["q"], End::Left);
