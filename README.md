@@ -35,8 +35,8 @@ cd micro-redis
 cargo run --release -- --port 6380
 ```
 
-The first build downloads tokio and takes about a minute. Then the server
-prints:
+The first build downloads and compiles tokio, which can take a minute. Then
+the server prints:
 
 ```text
 micro-redis listening on 127.0.0.1:6380
