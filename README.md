@@ -96,42 +96,88 @@ hand, `redis-cli` (it ships with Redis: `brew install redis`,
 | `-b`, `--bind ADDR` | `127.0.0.1` | IP address to listen on (`0.0.0.0` for all interfaces) |
 | `-h`, `--help` | | Print usage |
 
-## Running the tests
+## Testing
 
 ```sh
 cargo test
 ```
 
-* **Unit tests** (in `src/`): the RESP2 parser and encoder (every prefix of a
-  valid message counts as incomplete, binary safety, malformed input,
-  size limits), the session rules for `PING` and `SELECT`, the database
-  operations with no networking (including list order after `LPUSH`/`RPUSH`,
-  which no supported command can read over the wire yet), and the CLI.
-* **Integration tests** (in `tests/`): each test starts a real server on a
-  random port and talks to it over TCP.
-  * `day1_protocol.rs`: replies, inline commands, commands split across many
-    TCP writes, protocol errors, the `SELECT` rule, 100 concurrent clients,
-    and clients that hang up mid-command.
-  * `day2_commands.rs`: every reply of `GET`/`SET`/`EXISTS`/`LPUSH`/`RPUSH`
-    checked against real Redis 7.0, `WRONGTYPE`, database isolation, the
-    `SELECT` window, and concurrency tests (see
-    [Linearizability](#linearizability)).
-  * `day3_blocking.rs`: every `BLPOP`/`BRPOP` behavior checked against real
-    Redis 7.0 (FIFO order, which end is popped, several keys, databases,
-    timeouts, errors), clients disconnecting while blocked, and race and
-    stress tests (see [How the tests check it](#how-the-tests-check-it)).
-    Tests learn that a client is blocked by asking the server's store, not
-    by sleeping and hoping.
+This runs everything except the comparison with a real Redis (below). It
+takes about 15 seconds. Some tests open hundreds of connections at once; the
+test helpers raise the test process's open-file limit (macOS starts it at
+only 256), so no `ulimit` change is needed.
 
-Some tests open hundreds of connections at once. The test helpers raise the
-test process's open-file limit (macOS starts it at only 256), so no
-`ulimit` change is needed.
+| Tests | What they prove |
+|---|---|
+| unit tests in `src/` | RESP2 parser and encoder, strict integers, session rules, timeout parsing, database logic with no network, the waiter bookkeeping invariants after every operation, and the exact timeout-vs-push interleaving |
+| `tests/day1_protocol.rs` | the wire protocol (inline commands, commands split across TCP reads, protocol errors) and the `SELECT` rule |
+| `tests/day2_commands.rs` | every string/list command reply, `WRONGTYPE`, database isolation, atomic pushes |
+| `tests/day3_blocking.rs` | blocking semantics, FIFO order, which end is popped, timeouts, the timeout-vs-push race, disconnects while blocked |
+| `tests/day4_edge.rs` | spec edge cases: strict integers, empty keys and elements, binary data, 5 MB values, 10,000 arguments, timeout formats, protocol limits, the `SELECT` window after every command |
+| `tests/day4_robustness.rs` | random garbage, mutated commands, clients that lie about sizes, a slow client, disconnect storms: the server never crashes, never allocates what it is only promised, and leaks no waiters |
+| `tests/day4_stress.rs` | exactly-once delivery of every pushed element under heavy concurrency, in one database and in all 16 at once |
+| `tests/linearizability.rs` | automatic linearizability checking of 300 random concurrent histories (see below) |
+| `tests/differential.rs` | byte-for-byte comparison with a real Redis (ignored unless a Redis is available, see below) |
 
-The race and stress tests are meant to be run repeatedly:
+Randomized tests print their seed. To replay a failure exactly:
 
 ```sh
-for i in $(seq 20); do cargo test --test day3_blocking -q || break; done
+TEST_SEED=1234 cargo test --test day4_stress mixed_workload_one_database
 ```
+
+### Running it many times
+
+Races are rare by nature, so the whole suite is meant to be run repeatedly.
+This runs it 20 times and stops at the first failure:
+
+```sh
+scripts/stress.sh
+```
+
+(`scripts/stress.sh 100` runs it 100 times.)
+
+### Automatic linearizability checking
+
+`tests/linearizability.rs` records random concurrent histories from a real
+server: 4 to 6 clients doing `GET`, `SET`, `EXISTS`, `LPUSH`, `RPUSH`,
+`BLPOP` and `BRPOP` on 2 or 3 keys, each operation stamped with the moment it
+was sent and the moment its reply arrived. At the end every key is read to
+the end, so a lost element cannot hide. Then a checker
+(`tests/lincheck/mod.rs`) searches for an order of the operations that
+respects real time (an operation that finished before another started must
+come first) and in which a simple one-at-a-time model of Redis gives
+exactly the replies the server gave. That is the definition of
+linearizable. The search is Wing & Gong's algorithm with Lowe's
+memoization ("WGL", as used by Porcupine and Knossos). Each key is checked
+on its own, which is valid because linearizability is local.
+
+The checker is itself tested: it must reject hand-made histories that are
+not linearizable (a stale read, an element delivered twice, a lost
+element, wrong push lengths, a pop before the push started) and accept
+tricky ones that are. We also deliberately broke the server twice, to check
+that the checker notices: once by making a push report the list length
+after the handoff, and once by making a timed-out `BLPOP` skip its re-check
+under the lock. Both were caught.
+
+### Comparing with a real Redis
+
+`tests/differential.rs` runs the same command scripts against a real Redis
+and against micro-redis and compares every reply byte for byte. It skips
+the documented [differences](#differences-from-real-redis). It is ignored by
+default, so `cargo test` never needs Redis. To run it, start a throwaway
+Redis (the test runs `FLUSHALL` on it):
+
+```sh
+redis-server --port 6399 --save '' --appendonly no
+```
+
+and in another terminal:
+
+```sh
+REDIS_URL_PORT=6399 cargo test --test differential -- --ignored
+```
+
+Against Redis 8.10, all 91 replies are identical.
 
 ## Supported commands
 
@@ -171,10 +217,15 @@ The assignment's spec wins where it disagrees with Redis:
   0.001 s timeout really takes about 100 ms there. We use tokio timers, so
   it takes about 1 ms.
 * **`SELECT` only at the start of a session** (see [below](#our-select-rule)).
+* **Inline commands don't support quotes.** Commands typed as plain text
+  (for example with `nc`) are split on spaces only, so `SET "a b" c` does not
+  set the key `a b`. Real Redis understands quotes there. `redis-cli` and
+  client libraries always send the other (multibulk) format, which has no
+  such limit.
 * **Same as Redis, but surprising:** if a key that clients are blocked on is
   overwritten with a string by `SET`, they are not woken. They keep waiting
-  and eventually time out with nil (or are served if the key later becomes a
-  list again).
+  and time out with nil. (With the supported commands a string key never
+  becomes a list again, because there is no `DEL`.)
 
 ### Our SELECT rule
 

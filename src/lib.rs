@@ -116,6 +116,8 @@ where
             out.clear();
         }
 
+        // `read` returns n <= chunk.len(), so `chunk[..n]` is in bounds, as
+        // is `buf[used..]` above (each n there is a length inside the buffer).
         let n = stream.read(&mut chunk).await?;
         if n == 0 {
             return Ok(()); // client closed the connection

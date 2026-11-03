@@ -79,6 +79,9 @@ impl Session {
     }
 
     /// Run one command and produce its reply. `args` must be non-empty.
+    ///
+    /// Every command checks the number of arguments before it indexes
+    /// `args`, so the `args[i]` below cannot go out of bounds.
     pub fn handle(&mut self, store: &Store, args: &[Vec<u8>]) -> Outcome {
         let Some(name) = args.first() else {
             return Frame::error("ERR empty command").into();
@@ -162,6 +165,7 @@ impl Session {
         if args.len() < 3 {
             return wrong_arity(name).into();
         }
+        // args = [name, key.., timeout] with len >= 3: keys are 1..len-1.
         let (keys, timeout) = args[1..].split_at(args.len() - 2);
         if keys.len() > MAX_BLOCKING_KEYS {
             return Frame::error(format!("ERR too many keys for '{name}' command (at most {MAX_BLOCKING_KEYS})")).into();
@@ -193,10 +197,10 @@ impl Session {
         let Some(index) = parse_int(&args[1]) else {
             return Frame::error("ERR value is not an integer or out of range");
         };
-        if !(0..NUM_DBS as i64).contains(&index) {
+        let Some(index) = usize::try_from(index).ok().filter(|&i| i < NUM_DBS) else {
             return Frame::error("ERR DB index is out of range");
-        }
-        self.db = index as usize;
+        };
+        self.db = index;
         self.close_select_window();
         Frame::ok()
     }
@@ -249,9 +253,14 @@ fn parse_timeout(raw: &[u8]) -> Result<Option<Instant>, Frame> {
     Ok(Instant::now().checked_add(duration))
 }
 
-/// Same wording as Redis, so client libraries recognise it.
+/// Same wording as Redis (checked against 8.x by `tests/differential.rs`),
+/// so client libraries recognise it. With no arguments there is no "with
+/// args" part.
 fn unknown_command(args: &[Vec<u8>]) -> Frame {
-    let mut msg = format!("ERR unknown command '{}', with args beginning with: ", shorten(&args[0]));
+    let mut msg = format!("ERR unknown command '{}'", shorten(&args[0]));
+    if args.len() > 1 {
+        msg.push_str(", with args beginning with: ");
+    }
     for arg in args.iter().skip(1).take(16) {
         msg.push_str(&format!("'{}' ", shorten(arg)));
     }
@@ -453,7 +462,7 @@ mod tests {
         );
         assert_eq!(
             run(&mut s, &["foo"]),
-            Frame::error("ERR unknown command 'foo', with args beginning with: ")
+            Frame::error("ERR unknown command 'foo'")
         );
     }
 }

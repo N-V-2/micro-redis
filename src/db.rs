@@ -104,7 +104,8 @@ impl Db {
     /// `EXISTS`: how many of `keys` exist, counting duplicates. Reads every
     /// key under the caller's single lock, so it is one atomic snapshot.
     pub fn exists(&self, keys: &[Vec<u8>]) -> i64 {
-        keys.iter().filter(|k| self.data.contains_key(k.as_slice())).count() as i64
+        let count = keys.iter().filter(|k| self.data.contains_key(k.as_slice())).count();
+        i64::try_from(count).unwrap_or(i64::MAX)
     }
 
     /// `LPUSH` / `RPUSH`: push each value in order, then hand elements to
@@ -114,19 +115,19 @@ impl Db {
     ///
     /// This is the single place that adds to lists.
     pub fn push(&mut self, key: &[u8], values: &[Vec<u8>], end: End) -> Result<i64, WrongType> {
-        let list = match self.data.get_mut(key) {
-            Some(Value::Str(_)) => return Err(WrongType),
-            Some(Value::List(list)) => list,
-            None if values.is_empty() => return Ok(0),
-            None => match self.data.entry(key.to_vec()).or_insert(Value::List(VecDeque::new())) {
-                Value::List(list) => list,
-                Value::Str(_) => unreachable!("just inserted a list"),
-            },
+        if !self.data.contains_key(key) {
+            if values.is_empty() {
+                return Ok(0);
+            }
+            self.data.insert(key.to_vec(), Value::List(VecDeque::new()));
+        }
+        let Some(Value::List(list)) = self.data.get_mut(key) else {
+            return Err(WrongType);
         };
         for value in values {
             push_end(list, end, value.clone());
         }
-        let len = list.len() as i64;
+        let len = i64::try_from(list.len()).unwrap_or(i64::MAX);
         self.serve_waiters(key);
         Ok(len)
     }
@@ -172,7 +173,8 @@ impl Db {
         }
 
         let id = self.next_waiter_id;
-        self.next_waiter_id += 1;
+        // 2^64 registrations would take centuries; wrapping just avoids a panic.
+        self.next_waiter_id = self.next_waiter_id.wrapping_add(1);
         let (tx, rx) = oneshot::channel();
         let mut distinct: Vec<Vec<u8>> = Vec::with_capacity(keys.len());
         for key in keys {
@@ -202,6 +204,41 @@ impl Db {
     /// How many clients are blocked in this database. For tests.
     pub fn blocked_count(&self) -> usize {
         self.waiters.len()
+    }
+
+    /// Panic if the bookkeeping is inconsistent. For tests: the unit tests
+    /// call it after every operation, the stress tests at the end, on every
+    /// database. Checks:
+    ///
+    /// * no empty list is stored;
+    /// * no empty queue is left in `waiting_on`;
+    /// * every id in a key's queue is a waiter that waits on that key;
+    /// * every waiter is in the queue of each of its keys;
+    /// * **no waiter is registered on a key holding a non-empty list** (the
+    ///   core invariant of the blocking commands).
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn check_invariants(&self) {
+        for value in self.data.values() {
+            assert!(!matches!(value, Value::List(l) if l.is_empty()), "empty list stored");
+        }
+        for (key, queue) in &self.waiting_on {
+            assert!(!queue.is_empty(), "empty queue left for {key:?}");
+            assert!(
+                !matches!(self.data.get(key), Some(Value::List(_))),
+                "clients blocked on {key:?}, which holds a non-empty list"
+            );
+            for id in queue {
+                let waiter = self.waiters.get(id).unwrap_or_else(|| panic!("queued id {id} is not a waiter"));
+                assert!(waiter.keys.contains(key), "waiter {id} queued on {key:?} it does not wait on");
+            }
+        }
+        for (id, waiter) in &self.waiters {
+            for key in &waiter.keys {
+                let queued = self.waiting_on.get(key).is_some_and(|q| q.iter().filter(|&&w| w == *id).count() == 1);
+                assert!(queued, "waiter {id} is not queued exactly once on {key:?}");
+            }
+        }
     }
 
     /// The list at `key`, if there is one. For tests.
@@ -264,11 +301,31 @@ impl Store {
         self.dbs.len()
     }
 
-    /// Lock database `index` (always `< NUM_DBS`; `Session` guarantees it).
-    /// Keep the guard only for a few synchronous lines, never across `.await`.
+    /// [`Db::check_invariants`] on every database. For tests.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn check_invariants(&self) {
+        for index in 0..self.dbs.len() {
+            self.lock(index).check_invariants();
+        }
+    }
+
+    /// Total number of blocked clients across all databases. For tests.
+    #[doc(hidden)]
+    pub fn total_blocked(&self) -> usize {
+        (0..self.dbs.len()).map(|index| self.lock(index).blocked_count()).sum()
+    }
+
+    /// Lock database `index`. Keep the guard only for a few synchronous
+    /// lines, never across `.await`.
+    ///
+    /// `index` is always `< NUM_DBS`: `Session` only ever holds a validated
+    /// index, so the indexing cannot panic.
     pub fn lock(&self, index: usize) -> MutexGuard<'_, Db> {
-        // A poisoned lock means some thread panicked mid-update. The release
-        // build aborts on panic, so this only matters in tests.
+        // A mutex is poisoned only if a thread panicked while holding it.
+        // With `panic = "abort"` (Cargo.toml) a panic ends the whole process
+        // first, so in the server this `expect` can never fire. In tests,
+        // which always unwind, it stops other tests using a broken store.
         self.dbs[index].lock().expect("database lock poisoned")
     }
 }
@@ -308,28 +365,9 @@ mod tests {
         }
     }
 
-    /// The core invariant plus bookkeeping consistency.
     #[track_caller]
     fn check(db: &Db) {
-        for (key, queue) in &db.waiting_on {
-            assert!(!queue.is_empty(), "empty queue left for {key:?}");
-            assert!(
-                !matches!(db.data.get(key), Some(Value::List(_))),
-                "waiters on {key:?}, which holds a non-empty list"
-            );
-            for id in queue {
-                let waiter = db.waiters.get(id).expect("queued id is not a waiter");
-                assert!(waiter.keys.contains(key));
-            }
-        }
-        for (id, waiter) in &db.waiters {
-            for key in &waiter.keys {
-                assert!(db.waiting_on.get(key).is_some_and(|q| q.contains(id)), "waiter {id} missing from {key:?}");
-            }
-        }
-        for value in db.data.values() {
-            assert!(!matches!(value, Value::List(l) if l.is_empty()), "empty list stored");
-        }
+        db.check_invariants();
     }
 
     // --- Day 2: plain data ------------------------------------------------

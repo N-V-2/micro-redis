@@ -125,15 +125,43 @@ impl Client {
     }
 
     async fn read_frame_inner(&mut self) -> Frame {
+        self.read_raw_inner().await.0
+    }
+
+    /// Send a command and return the reply exactly as the server sent it.
+    pub async fn cmd_raw<A: AsRef<[u8]>>(&mut self, args: &[A]) -> Vec<u8> {
+        self.send(args).await;
+        tokio::time::timeout(REPLY_TIMEOUT, self.read_raw_inner())
+            .await
+            .expect("timed out waiting for a reply")
+            .1
+    }
+
+    /// One reply: parsed, plus its raw bytes.
+    async fn read_raw_inner(&mut self) -> (Frame, Vec<u8>) {
         loop {
             if let Some((frame, used)) = parse_frame(&self.buf).expect("server sent invalid RESP") {
-                self.buf.drain(..used);
-                return frame;
+                let raw: Vec<u8> = self.buf.drain(..used).collect();
+                return (frame, raw);
             }
             let mut chunk = [0u8; 4096];
             let n = self.stream.read(&mut chunk).await.expect("read");
             assert!(n > 0, "server closed the connection while we waited for a reply");
             self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    /// Read whatever the server sends until it closes the connection, or until
+    /// it has been silent for `idle`. Returns true if it closed. Never fails
+    /// the test: for clients that send garbage, either outcome is fine.
+    pub async fn drain_until_closed_or_idle(&mut self, idle: Duration) -> bool {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match tokio::time::timeout(idle, self.stream.read(&mut chunk)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => return true,
+                Ok(Ok(_)) => continue,
+                Err(_) => return false,
+            }
         }
     }
 
@@ -155,4 +183,83 @@ pub fn assert_err(frame: &Frame, prefix: &str) {
         Frame::Error(msg) if msg.starts_with(prefix) => {}
         other => panic!("expected error starting with {prefix:?}, got {other:?}"),
     }
+}
+
+/// Wait until no client is blocked in any database (dropped connections
+/// unregister asynchronously), failing the test after REPLY_TIMEOUT.
+pub async fn wait_none_blocked(store: &Store) {
+    let start = Instant::now();
+    loop {
+        let blocked = store.total_blocked();
+        if blocked == 0 {
+            return;
+        }
+        assert!(start.elapsed() < REPLY_TIMEOUT, "{blocked} clients still blocked (leaked waiters?)");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// A fresh client can still PING and SET/GET: the server survived whatever
+/// the test did to it.
+pub async fn assert_healthy(addr: SocketAddr) {
+    let mut c = Client::connect(addr).await;
+    assert_eq!(c.cmd(&["PING"]).await, pong());
+    assert_eq!(c.cmd(&["SET", "health-check", "ok"]).await, Frame::ok());
+    assert_eq!(c.cmd(&["GET", "health-check"]).await, Frame::bulk("ok"));
+}
+
+/// Tiny seeded PRNG (xorshift64*), so a failing random test can be replayed
+/// from its printed seed. Not for anything but tests.
+#[derive(Debug, Clone)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        // Mix the seed so that small seeds (0, 1, 2, ...) give unrelated streams.
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        r.next_u64();
+        r
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Uniform-ish in `0..n` (n > 0).
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.next_u64() % n
+    }
+
+    /// Uniform-ish in `lo..=hi`.
+    pub fn range(&mut self, lo: u64, hi: u64) -> u64 {
+        lo + self.below(hi - lo + 1)
+    }
+
+    /// True with probability `percent`/100.
+    pub fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+
+    pub fn bytes(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| self.next_u64() as u8).collect()
+    }
+
+    pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len() as u64) as usize]
+    }
+}
+
+/// A seed for a randomized test: `TEST_SEED` from the environment if set (to
+/// replay a failure), otherwise the clock. Printed so failures can be replayed.
+pub fn test_seed(name: &str) -> u64 {
+    let seed = std::env::var("TEST_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
+    });
+    eprintln!("{name}: seed {seed} (replay with TEST_SEED={seed})");
+    seed
 }

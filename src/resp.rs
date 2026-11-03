@@ -157,6 +157,7 @@ fn parse_multibulk(buf: &[u8]) -> ParseResult<Command> {
         return Ok(Some((Vec::new(), pos)));
     }
     // Don't trust `count` for the allocation size; it comes from the client.
+    // (`count` is in 1..=MAX_ARRAY_LEN here, so the cast of min(64) is exact.)
     let mut args = Vec::with_capacity(count.min(64) as usize);
     for _ in 0..count {
         match buf.get(pos) {
@@ -167,17 +168,19 @@ fn parse_multibulk(buf: &[u8]) -> ParseResult<Command> {
         let Some((len, start)) = read_header_int(buf, pos, "bulk length")? else {
             return Ok(None);
         };
-        if !(0..=MAX_BULK_LEN).contains(&len) {
+        let Some(end) = bulk_end(start, len) else {
             return proto_err("invalid bulk length");
-        }
-        let end = start + len as usize;
-        if buf.len() < end + 2 {
+        };
+        // Wait for the payload; nothing is allocated for it until it is here.
+        let Some(payload) = buf.get(start..end) else {
             return Ok(None);
+        };
+        match buf.get(end..end + 2) {
+            None => return Ok(None),
+            Some(b"\r\n") => {}
+            Some(_) => return proto_err("bulk string not terminated by CRLF"),
         }
-        if &buf[end..end + 2] != b"\r\n" {
-            return proto_err("bulk string not terminated by CRLF");
-        }
-        args.push(buf[start..end].to_vec());
+        args.push(payload.to_vec());
         pos = end + 2;
     }
     Ok(Some((args, pos)))
@@ -202,8 +205,22 @@ fn parse_inline(buf: &[u8]) -> ParseResult<Command> {
     Ok(Some((args, nl + 1)))
 }
 
+/// Where a bulk string of client-claimed length `len` starting at `start`
+/// ends, or `None` if `len` is negative or over [`MAX_BULK_LEN`]. With the
+/// limit, `end + 2` cannot overflow.
+fn bulk_end(start: usize, len: i64) -> Option<usize> {
+    if len > MAX_BULK_LEN {
+        return None;
+    }
+    start.checked_add(usize::try_from(len).ok()?)
+}
+
 /// `buf[at]` is a type byte (`*`, `$`, `:`) followed by an integer and CRLF.
 /// Returns the integer and the position just after the CRLF.
+///
+/// Callers guarantee `at < buf.len()` (they just looked at `buf[at]`), and
+/// `find_crlf` returns `cr >= at + 1` with `cr + 2 <= buf.len()`, so the
+/// arithmetic and slicing below cannot go out of bounds.
 fn read_header_int(buf: &[u8], at: usize, what: &str) -> ParseResult<i64> {
     let Some(cr) = find_crlf(buf, at + 1) else {
         if buf.len() - at > MAX_INLINE_LEN {
@@ -225,11 +242,18 @@ fn find_crlf(buf: &[u8], from: usize) -> Option<usize> {
     buf[from..].windows(2).position(|w| w == b"\r\n").map(|p| p + from)
 }
 
-/// Strict decimal integer: optional `-`, at least one digit, nothing else.
+/// Strict decimal integer, the same rules as Redis' `string2ll`: an optional
+/// `-`, then digits with no leading zero (`"0"` itself is fine), nothing
+/// else. So `01`, `00`, `-0`, `+1`, `" 1"` and `1.0` are all rejected.
 pub fn parse_int(bytes: &[u8]) -> Option<i64> {
     let digits = bytes.strip_prefix(b"-").unwrap_or(bytes);
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
+    let negative = digits.len() < bytes.len();
+    match digits {
+        [] => return None,
+        [b'0'] if negative => return None,
+        [b'0', _, ..] => return None,
+        _ if !digits.iter().all(u8::is_ascii_digit) => return None,
+        _ => {}
     }
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
@@ -260,17 +284,17 @@ pub fn parse_frame(buf: &[u8]) -> ParseResult<Frame> {
             if len == -1 {
                 return Ok(Some((Frame::NullBulk, start)));
             }
-            if !(0..=MAX_BULK_LEN).contains(&len) {
+            let Some(end) = bulk_end(start, len) else {
                 return proto_err("invalid bulk length");
-            }
-            let end = start + len as usize;
-            if buf.len() < end + 2 {
+            };
+            let Some(payload) = buf.get(start..end) else {
                 return Ok(None);
+            };
+            match buf.get(end..end + 2) {
+                None => Ok(None),
+                Some(b"\r\n") => Ok(Some((Frame::Bulk(payload.to_vec()), end + 2))),
+                Some(_) => proto_err("bulk string not terminated by CRLF"),
             }
-            if &buf[end..end + 2] != b"\r\n" {
-                return proto_err("bulk string not terminated by CRLF");
-            }
-            Ok(Some((Frame::Bulk(buf[start..end].to_vec()), end + 2)))
         }
         b'*' => {
             let Some((count, mut pos)) = read_header_int(buf, 0, "array length")? else {
@@ -282,7 +306,10 @@ pub fn parse_frame(buf: &[u8]) -> ParseResult<Frame> {
             if !(0..=MAX_ARRAY_LEN).contains(&count) {
                 return proto_err("invalid array length");
             }
+            // `count` is in 0..=MAX_ARRAY_LEN here, so the cast is exact.
             let mut items = Vec::with_capacity(count.min(64) as usize);
+            // `pos` only grows by lengths of frames found inside `buf`, so it
+            // never passes the end.
             for _ in 0..count {
                 let Some((item, used)) = parse_frame(&buf[pos..])? else {
                     return Ok(None);
@@ -433,5 +460,21 @@ mod tests {
         assert_eq!(parse_int(b"1.0"), None);
         assert_eq!(parse_int(b" 1"), None);
         assert_eq!(parse_int(b"99999999999999999999"), None);
+        assert_eq!(parse_int(b"9223372036854775807"), Some(i64::MAX));
+        assert_eq!(parse_int(b"-9223372036854775808"), Some(i64::MIN));
+        assert_eq!(parse_int(b"9223372036854775808"), None);
+        for bad in ["01", "00", "-0", "-01", "007", "1 ", "1\r", "--1", "0x1", "١"] {
+            assert_eq!(parse_int(bad.as_bytes()), None, "{bad:?}");
+        }
+        assert_eq!(parse_int(b"10"), Some(10));
+        assert_eq!(parse_int(b"-10"), Some(-10));
+    }
+
+    #[test]
+    fn headers_use_strict_ints() {
+        assert!(cmd(b"*01\r\n$4\r\nPING\r\n").is_err());
+        assert!(cmd(b"*1\r\n$04\r\nPING\r\n").is_err());
+        assert_eq!(parse_frame(b"$-1\r\n"), Ok(Some((Frame::NullBulk, 5))));
+        assert_eq!(parse_frame(b"*-1\r\n"), Ok(Some((Frame::NullArray, 5))));
     }
 }
