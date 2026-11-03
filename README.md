@@ -96,7 +96,7 @@ printf 'PING\r\n' | nc 127.0.0.1 6380
 
 | Command | Reply | Notes |
 |---|---|---|
-| `PING [message]` | `PONG`, or the message | Exempt from linearizability, as the assignment says. |
+| `PING [message]` | `PONG`, or the message | Exempt from linearizability |
 | `SELECT index` | `OK` | Databases 0 to 15, default 0. Only at the start of a session ([below](#the-select-rule)). |
 | `GET key` | the value, or nil | nil (`$-1`) for a missing key; an empty string is `""`, not nil. `WRONGTYPE` if the key holds a list. |
 | `SET key value` | `OK` | Replaces a key of any type. No options: extra arguments give `ERR syntax error`. |
