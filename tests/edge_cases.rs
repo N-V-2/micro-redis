@@ -1,4 +1,4 @@
-//! Day 4: spec edge cases. Expected replies come from real Redis 7.0.15,
+//! Spec edge cases. Expected replies come from real Redis 7.0.15,
 //! except where the README's "Differences from real Redis" says otherwise.
 
 mod common;

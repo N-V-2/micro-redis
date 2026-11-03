@@ -1,4 +1,4 @@
-//! Day 2: the 16 databases and GET, SET, EXISTS, LPUSH, RPUSH. Expected
+//! The 16 databases and GET, SET, EXISTS, LPUSH, RPUSH. Expected
 //! replies were captured from a real Redis 7.0.15 server.
 
 mod common;

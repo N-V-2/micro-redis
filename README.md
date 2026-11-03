@@ -220,7 +220,7 @@ whole connection. [Locality](#why-one-lock-per-database-is-enough-locality)
 relies on that.
 
 Tested by `select_window_is_closed_by_every_data_command` and
-`select_window_stays_open_after_non_data_commands` (in `tests/day4_edge.rs`).
+`select_window_stays_open_after_non_data_commands` (in `tests/edge_cases.rs`).
 
 ## Design
 
@@ -281,7 +281,7 @@ bytes from the socket
 * Sizes are bounded: 512 MB per bulk string, 1M arguments, 64 KB per header
   or inline line. Nothing is allocated from a length the client merely
   claims; memory grows only with bytes actually received
-  (`lies_about_size` in `tests/day4_robustness.rs`).
+  (`lies_about_size` in `tests/robustness.rs`).
 
 ## Linearizability
 
@@ -325,8 +325,8 @@ falls inside the command's request-to-reply window.
 
 Tested by `concurrent_pushes_are_atomic_and_totally_ordered`,
 `concurrent_set_get_never_sees_unknown_values` and
-`completed_write_is_visible_to_other_clients` (in `tests/day2_commands.rs`),
-and by `push_lengths_are_a_permutation` (in `tests/day4_stress.rs`).
+`completed_write_is_visible_to_other_clients` (in `tests/commands.rs`),
+and by `push_lengths_are_a_permutation` (in `tests/stress.rs`).
 
 ### Why one lock per database is enough (locality)
 
@@ -339,8 +339,8 @@ each database is linearizable on its own, the whole server is. Sixteen
 independent locks are exactly as correct as one global lock, and clients on
 different databases never wait for each other.
 
-Tested by `different_databases_in_parallel` (in `tests/day2_commands.rs`) and
-`mixed_workload_all_sixteen_databases_at_once` (in `tests/day4_stress.rs`).
+Tested by `different_databases_in_parallel` (in `tests/commands.rs`) and
+`mixed_workload_all_sixteen_databases_at_once` (in `tests/stress.rs`).
 
 ### Blocking commands (BLPOP / BRPOP)
 
@@ -439,11 +439,11 @@ locality still holds.
 Tested by:
 * `waiters_are_served_first_come_first_served`,
   `blpop_and_brpop_mixed_on_one_key`, `no_lock_is_held_while_waiting` and
-  `disconnect_while_blocked_loses_nothing` (in `tests/day3_blocking.rs`);
-* `timeout_vs_push_race_delivers_exactly_once` (in `tests/day3_blocking.rs`)
+  `disconnect_while_blocked_loses_nothing` (in `tests/blocking.rs`);
+* `timeout_vs_push_race_delivers_exactly_once` (in `tests/blocking.rs`)
   and `timeout_after_being_served_returns_the_element`, a unit test in
   `src/lib.rs` that sets up the exact losing interleaving;
-* `waiter_churn` (in `tests/day4_stress.rs`);
+* `waiter_churn` (in `tests/stress.rs`);
 * `race_heavy_histories_are_linearizable` (in `tests/linearizability.rs`).
 
 ### Failures and crashes
@@ -459,7 +459,7 @@ non-test code with clippy's `unwrap_used`, `expect_used`,
 clients go through checked arithmetic and `try_from`. Every remaining index
 or `expect` has a comment explaining why it cannot fail. Timeouts use
 `Duration::try_from_secs_f64` and `Instant::checked_add`, which never panic
-on huge values. `tests/day4_robustness.rs` then throws random garbage,
+on huge values. `tests/robustness.rs` then throws random garbage,
 mutated commands, false sizes and disconnect storms at the server and
 checks that it survives.
 
@@ -479,12 +479,12 @@ limit (macOS starts it at only 256), so no `ulimit` change is needed.
 | Tests | What they prove |
 |---|---|
 | unit tests in `src/` (59) | The RESP2 parser and encoder (every prefix of a message is "incomplete"), strict integers, timeout parsing, the SELECT rule, every database operation with no network, and the waiter invariants after every operation. Also the exact timeout-vs-push interleaving. |
-| `tests/day1_protocol.rs` (15) | The wire protocol: inline commands, commands split across TCP reads, protocol errors, 100 concurrent clients, and the SELECT rule. |
-| `tests/day2_commands.rs` (16) | Every string and list command reply, `WRONGTYPE`, database isolation and atomic pushes. |
-| `tests/day3_blocking.rs` (24) | Blocking semantics, FIFO order, which end is popped, several keys, timeouts, the timeout-vs-push race and disconnects while blocked. |
-| `tests/day4_edge.rs` (20) | Edge cases: empty keys and elements, binary data, 5 MB values, 10,000 arguments, timeout formats, protocol limits, and the SELECT window after every command. |
-| `tests/day4_robustness.rs` (7) | Random garbage, mutated commands, clients that lie about sizes, a slow client and disconnect storms. The server survives, allocates only what it receives and leaks no waiters. |
-| `tests/day4_stress.rs` (4) | Exactly-once delivery of every pushed element under heavy concurrency, in one database and in all 16 at once. |
+| `tests/protocol.rs` (15) | The wire protocol: inline commands, commands split across TCP reads, protocol errors, 100 concurrent clients, and the SELECT rule. |
+| `tests/commands.rs` (16) | Every string and list command reply, `WRONGTYPE`, database isolation and atomic pushes. |
+| `tests/blocking.rs` (24) | Blocking semantics, FIFO order, which end is popped, several keys, timeouts, the timeout-vs-push race and disconnects while blocked. |
+| `tests/edge_cases.rs` (20) | Edge cases: empty keys and elements, binary data, 5 MB values, 10,000 arguments, timeout formats, protocol limits, and the SELECT window after every command. |
+| `tests/robustness.rs` (7) | Random garbage, mutated commands, clients that lie about sizes, a slow client and disconnect storms. The server survives, allocates only what it receives and leaks no waiters. |
+| `tests/stress.rs` (4) | Exactly-once delivery of every pushed element under heavy concurrency, in one database and in all 16 at once. |
 | `tests/linearizability.rs` (16) | Automatic linearizability checking of 300 random concurrent histories, plus tests proving the checker rejects broken histories. |
 | `tests/differential.rs` (1, ignored by default) | Byte-for-byte comparison with a real Redis. |
 
@@ -514,7 +514,7 @@ Randomized tests print their seed when they run. To replay a failure
 exactly:
 
 ```sh
-TEST_SEED=1234 cargo test --test day4_stress mixed_workload_one_database
+TEST_SEED=1234 cargo test --test stress mixed_workload_one_database
 ```
 
 ### Running it many times
@@ -584,11 +584,11 @@ Against Redis 8.10.3, all 91 replies are identical.
 | If it crashes, it stops | `panic = "abort"`; client input cannot cause a panic | `Cargo.toml` | `random_garbage`, `mutated_valid_commands`, `lies_about_size` |
 | 16 databases, default 0 | `Store` holds 16 `Mutex<Db>`; a session starts on 0 | `src/db.rs`, `src/session.rs` | `databases_are_isolated`, `blocked_in_every_database_at_once` |
 | `SELECT` only at the start of a session | The SELECT window closes at the first database command | `src/session.rs` | `select_window_is_closed_by_every_data_command` |
-| RESP2 | Multibulk and inline requests, all RESP2 reply types | `src/resp.rs` | `day1_protocol.rs`, `same_replies_as_real_redis` |
+| RESP2 | Multibulk and inline requests, all RESP2 reply types | `src/resp.rs` | `protocol.rs`, `same_replies_as_real_redis` |
 | Port flag, default 6379 | `--port` / `-p` | `src/cli.rs` | unit tests in `src/cli.rs` |
-| `GET`, `SET` (no options), `PING`, `EXISTS` | As in Redis | `src/session.rs`, `src/db.rs` | `day2_commands.rs`, `same_replies_as_real_redis` |
+| `GET`, `SET` (no options), `PING`, `EXISTS` | As in Redis | `src/session.rs`, `src/db.rs` | `commands.rs`, `same_replies_as_real_redis` |
 | `LPUSH`, `RPUSH` | As in Redis; serve blocked clients in the same critical section | `src/db.rs` | `push_returns_new_length`, `waiters_are_served_first_come_first_served` |
-| `BLPOP`, `BRPOP`, at most 5 keys | As in Redis; a 6th key is an error | `src/session.rs`, `src/db.rs` | `day3_blocking.rs`, `five_keys_ok_six_keys_rejected` |
+| `BLPOP`, `BRPOP`, at most 5 keys | As in Redis; a 6th key is an error | `src/session.rs`, `src/db.rs` | `blocking.rs`, `five_keys_ok_six_keys_rejected` |
 | Timeout is a double | Parsed with `f64::from_str`; `0` = forever | `src/session.rs` | `timeout_formats`, `zero_timeouts_wait_forever`, `times_out_with_nil_array` |
 | Extensive programmatic tests | 161 tests, `cargo test`, `./scripts/stress.sh` | `src/`, `tests/` | [Testing](#testing) |
 | Automatic linearizability checking (optional) | WGL checker on 300 recorded histories | `tests/lincheck/`, `tests/linearizability.rs` | `random_histories_are_linearizable`, `rejects_*` |

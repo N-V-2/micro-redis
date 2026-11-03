@@ -1,4 +1,4 @@
-//! Day 4: the server survives anything a client does. After every test, a
+//! The server survives anything a client does. After every test, a
 //! fresh client still gets PONG and can SET/GET, the bookkeeping invariants
 //! hold in every database, and no blocked client is left behind.
 //!

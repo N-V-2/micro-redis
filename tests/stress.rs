@@ -1,4 +1,4 @@
-//! Day 4: concurrency stress. Every value is unique (`d<db>-c<client>-<seq>`),
+//! Concurrency stress. Every value is unique (`d<db>-c<client>-<seq>`),
 //! so every one can be accounted for:
 //!
 //! * **exactly once**: each pushed element is returned by exactly one

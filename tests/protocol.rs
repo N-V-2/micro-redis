@@ -1,4 +1,4 @@
-//! Day 1: the server speaks RESP2, answers PING, enforces the SELECT rule,
+//! The server speaks RESP2, answers PING, enforces the SELECT rule,
 //! and serves many clients at once.
 
 mod common;

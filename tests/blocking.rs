@@ -1,4 +1,4 @@
-//! Day 3: BLPOP and BRPOP. Expected replies were captured from a real
+//! BLPOP and BRPOP. Expected replies were captured from a real
 //! Redis 7.0.15 server, except where the course spec differs (at most 5 keys,
 //! timeout parsing); see the README.
 
