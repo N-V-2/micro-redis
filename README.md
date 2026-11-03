@@ -8,16 +8,6 @@ work with it. It supports `PING`, `SELECT`, `GET`, `SET`, `EXISTS`, `LPUSH`,
 and multithreaded**: one tokio task per client on a pool of worker threads,
 and one lock per database. All data lives in memory.
 
-* [Quick start](#quick-start)
-* [Supported commands](#supported-commands)
-* [Differences from real Redis](#differences-from-real-redis)
-* [Design](#design)
-* [Linearizability](#linearizability), and especially
-  [blocking commands](#blocking-commands-blpop--brpop)
-* [Testing](#testing)
-* [Requirements checklist](#requirements-checklist)
-* [Limitations and possible extensions](#limitations-and-possible-extensions)
-
 ## Quick start
 
 ### Requirements
@@ -34,55 +24,12 @@ git clone https://github.com/N-V-2/micro-redis.git
 cd micro-redis
 cargo run --release -- --port 6380
 ```
-
-The first build downloads and compiles tokio, which can take a minute. Then
-the server prints:
-
-```text
-micro-redis listening on 127.0.0.1:6380
-```
-
 Leave it running and use a second terminal for the steps below. Stop it with
 `Ctrl-C`. Data is kept in memory only, so it is gone after a restart.
 
 We use port **6380** because a real Redis may already be running on Redis'
 default port 6379. Without `--port`, micro-redis also uses 6379.
 
-### Talk to it
-
-In a second terminal:
-
-```sh
-redis-cli -p 6380 ping
-redis-cli -p 6380 set name Ann
-redis-cli -p 6380 get name
-redis-cli -p 6380 get nobody
-redis-cli -p 6380 rpush q a b
-redis-cli -p 6380 exists name q nope
-redis-cli -p 6380 get q
-```
-
-These print, in order:
-
-```text
-PONG
-OK
-"Ann"
-(nil)
-(integer) 2
-(integer) 2
-(error) WRONGTYPE Operation against a key holding the wrong kind of value
-```
-
-The last one fails because `q` holds a list, not a string.
-
-**16 databases.** `-n 3` makes `redis-cli` send `SELECT 3` before the
-command. Database 3 is separate from database 0, where `name` was set, so
-this prints `(nil)`:
-
-```sh
-redis-cli -p 6380 -n 3 get name
-```
 
 **`SELECT` only at the start of a session.** Open an interactive session
 with `redis-cli -p 6380` and type the commands after the prompt:
